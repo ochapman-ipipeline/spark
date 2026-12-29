@@ -60,8 +60,18 @@ def _verified_worktree(run: dict[str, Any]) -> SubagentWorktree:
         # Worktree registration and common Git storage must agree. No write Git
         # commands or status refresh: active workers/dirty files remain untouched.
         entries = _git(repository, "worktree", "list", "--porcelain", "-z").split("\0\0")
-        fields = {"worktree " + str(checkout.resolve()), "branch refs/heads/" + record.branch}
-        if not any(fields.issubset(set(entry.split("\0"))) for entry in entries):
+        checkout_resolved = checkout.resolve()
+        branch_field = "branch refs/heads/" + record.branch
+
+        def _registers_checkout(entry: str) -> bool:
+            # Compare paths, not strings: Git prints C:/... on Windows.
+            fields = entry.split("\0")
+            return branch_field in fields and any(
+                field.startswith("worktree ") and Path(field[len("worktree "):]).resolve() == checkout_resolved
+                for field in fields
+            )
+
+        if not any(_registers_checkout(entry) for entry in entries):
             raise NavigationUnavailable("This checkout is not registered to its recorded repository.")
         common = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
         owner_common = Path(_git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
@@ -80,8 +90,10 @@ def _project_slug(record: SubagentWorktree) -> str:
 
 
 def _project_entry(record: SubagentWorktree) -> Path:
+    from core.fs_links import is_directory_link
+
     entry = get_spark_home() / "workspace" / _project_slug(record)
-    if entry.is_symlink():
+    if is_directory_link(entry):
         if entry.resolve() != Path(record.path).resolve():
             raise NavigationUnavailable("The worktree project name is already linked to another folder.")
     elif entry.exists():
@@ -115,10 +127,12 @@ def open_worktree_project(run: dict[str, Any]) -> dict[str, Any]:
     entry = _project_entry(record)
     # Atomically create only the link. A lost acknowledgement is safe to retry:
     # an existing matching symlink is the receipt; every other collision refuses.
-    if not entry.is_symlink():
+    from core.fs_links import is_directory_link, link_directory
+
+    if not is_directory_link(entry):
         entry.parent.mkdir(parents=True, exist_ok=True)
         try:
-            entry.symlink_to(record.path, target_is_directory=True)
+            link_directory(entry, Path(record.path))
         except FileExistsError:
             _project_entry(record)
         except OSError as exc:

@@ -8,12 +8,17 @@ formatting image-attachment badges — no dependency on SparkCLI state.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
 _IMAGE_EXTENSIONS = frozenset(
     {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".svg", ".ico"}
 )
+
+# Windows drag-and-drop/paste forms: C:\..., C:/..., \\server\share, .\ and ..\,
+# optionally quoted (Windows Terminal quotes paths containing spaces).
+_WINDOWS_PATH_START = re.compile(r"""^["']?(?:[A-Za-z]:[\\/]|\\\\|\.{1,2}\\)""")
 
 
 def _termux_example_image_path(filename: str = "cat.png") -> str:
@@ -178,6 +183,7 @@ def _detect_file_drop(user_input: str) -> dict | None:
         or stripped.startswith('"~')
         or stripped.startswith("'/")
         or stripped.startswith("'~")
+        or (os.name == "nt" and _WINDOWS_PATH_START.match(stripped) is not None)
     )
     if not starts_like_path:
         return None

@@ -9,7 +9,6 @@ cleanup; use ``set_active_worktree`` to update it from outside this module.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 import uuid
 from pathlib import Path
@@ -146,10 +145,12 @@ def _setup_worktree(repo_root: str = None) -> dict[str, str] | None:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(str(src), str(dst))
                 elif src.is_dir():
-                    # Symlink directories (faster, saves disk)
+                    # Link directories (faster, saves disk); junction fallback on Windows.
                     if not dst.exists():
+                        from core.fs_links import link_directory
+
                         dst.parent.mkdir(parents=True, exist_ok=True)
-                        os.symlink(str(src_resolved), str(dst))
+                        link_directory(dst, src_resolved)
         except Exception as e:
             logger.debug("Error copying .worktreeinclude entries: %s", e)
 

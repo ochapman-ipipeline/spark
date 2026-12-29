@@ -751,9 +751,12 @@ def create_project(body: ProjectCreate):
             raise HTTPException(status_code=400, detail="The Spark workspace root cannot be added as a project")
         try:
             # Keep an existing checkout in place. The workspace entry is a
-            # symlink so Spark can operate on the user's real folder without
-            # copying or deleting its contents when the project is removed.
-            project_path.symlink_to(source_path, target_is_directory=True)
+            # symlink (a junction on Windows without symlink rights) so Spark
+            # can operate on the user's real folder without copying or
+            # deleting its contents when the project is removed.
+            from core.fs_links import link_directory
+
+            link_directory(project_path, source_path)
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not link local folder: {exc}") from exc
     elif source in {"git_url", "github"}:
@@ -1419,7 +1422,10 @@ def delete_project(slug: str):
     if slug in _preview_sessions:
         _stop_preview_session(slug)
     try:
-        if project_dir.is_symlink():
+        from core.fs_links import is_directory_link
+
+        if is_directory_link(project_dir):
+            # Remove only the link; never the linked folder's contents.
             project_dir.unlink()
         else:
             shutil.rmtree(project_dir)
@@ -1570,8 +1576,16 @@ def _run_git(project_dir: Path, args: list[str], timeout: float = 10.0) -> subpr
     # Decode without universal-newline translation: CR/LF may be path bytes in
     # NUL-delimited Git output. Git emits those paths without C-style quoting.
     return subprocess.CompletedProcess(
-        result.args, result.returncode, os.fsdecode(result.stdout), os.fsdecode(result.stderr)
+        result.args, result.returncode, _git_decode(result.stdout), _git_decode(result.stderr)
     )
+
+
+def _git_decode(data: bytes) -> str:
+    # Windows' fsdecode uses surrogatepass and raises on invalid UTF-8 in diff
+    # content; use POSIX fsdecode semantics there (Windows names are valid UTF-8).
+    if os.name == "nt":
+        return data.decode("utf-8", "surrogateescape")
+    return os.fsdecode(data)
 
 
 def _git_display_text(value: str) -> str:
