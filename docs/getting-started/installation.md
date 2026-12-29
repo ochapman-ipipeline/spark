@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2
 title: "Installation"
-description: "Install Spark Agent on Linux, macOS, or WSL2."
+description: "Install Spark Agent on Linux, macOS, native Windows, or WSL2."
 ---
 
 # Installation
@@ -20,9 +20,27 @@ Reload your shell when it's done, then launch:
 spark
 ```
 
-:::warning Using Windows?
-Native Windows isn't supported. Use [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run the installer from there.
+:::tip Using Windows?
+Spark runs natively on Windows 10/11 — see [Native Windows](#native-windows) below. WSL2 also works with the Linux installer.
 :::
+
+## Native Windows
+
+Run this in PowerShell (no administrator rights needed):
+
+```powershell
+irm https://raw.githubusercontent.com/automatedigital/spark/main/scripts/install.ps1 | iex
+```
+
+From `cmd.exe`, use `scripts/install.cmd` instead. To install a fork or branch, download the script and run
+`.\install.ps1 -RepoUrl https://github.com/<you>/spark.git -Branch <branch>`.
+
+What to expect on Windows:
+
+- **Shell:** the agent's terminal tool runs commands in PowerShell 7 (`pwsh`) when installed, otherwise Windows PowerShell 5.1. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) for the best results.
+- **Text encoding:** Spark runs Python in UTF-8 mode automatically, so files and tool output keep characters such as emoji intact. Set `PYTHONUTF8=0` to opt out.
+- **Gateway service:** `spark gateway install` registers a per-user Task Scheduler task that starts the gateway when you sign in and restarts it after crashes. `start`, `stop`, `restart`, `status` and `uninstall` work as on Linux/macOS; logs are in `%LOCALAPPDATA%\spark\logs\` (`gateway.service.log` holds the process output).
+- **Code execution and the web UI terminal** work natively (loopback RPC and ConPTY respectively). Install the `pty` extra for the interactive terminal panel.
 
 ## Finish setting up
 

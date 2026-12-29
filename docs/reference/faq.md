@@ -31,11 +31,13 @@ Switch providers with `spark model` or by editing `~/.spark/.env`. See the [Envi
 
 ### Does Spark run on Windows?
 
-Not natively — it requires a Unix-like environment. On Windows, install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run Spark from inside it. The standard installer works fine:
+Yes, natively on Windows 10 and 11. Install from PowerShell:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/automatedigital/spark/main/scripts/install.sh | bash
+```powershell
+irm https://raw.githubusercontent.com/automatedigital/spark/main/scripts/install.ps1 | iex
 ```
+
+The agent's terminal tool uses PowerShell (7 preferred, 5.1 fallback), and `spark gateway install` uses the Task Scheduler. See [Installation → Native Windows](../getting-started/installation.md#native-windows). Running inside [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) with the Linux installer also works if you prefer a POSIX shell.
 
 ---
 

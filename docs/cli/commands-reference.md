@@ -148,11 +148,11 @@ spark gateway <subcommand>
 | Subcommand | What it does |
 |------------|-------------|
 | `run` | Run the gateway in the foreground — recommended for WSL and Termux |
-| `start` | Start the installed systemd/launchd background service |
+| `start` | Start the installed systemd/launchd/Task Scheduler background service |
 | `stop` | Stop the service (or foreground process) |
 | `restart` | Restart the service |
 | `status` | Show service status |
-| `install` | Install as a systemd (Linux) or launchd (macOS) service |
+| `install` | Install as a systemd (Linux), launchd (macOS) or Task Scheduler (Windows) service |
 | `uninstall` | Remove the installed service |
 | `setup` | Interactive messaging-platform setup |
 

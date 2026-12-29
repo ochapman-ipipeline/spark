@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/automatedigital/spark/main/scripts/
 source ~/.bashrc   # or ~/.zshrc
 ```
 
-> On Windows? Use [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install). Native Windows isn't supported. See [Installation](./installation.md) for more detail.
+> On Windows? Run `irm https://raw.githubusercontent.com/automatedigital/spark/main/scripts/install.ps1 | iex` in PowerShell. See [Installation → Native Windows](./installation.md#native-windows) for details.
 
 ## Step 2 — Connect an AI provider
 

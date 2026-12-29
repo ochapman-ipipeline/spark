@@ -17,7 +17,9 @@ param(
     [switch]$SkipSetup,
     [string]$Branch = "main",
     [string]$SparkHome = "$env:LOCALAPPDATA\spark",
-    [string]$InstallDir = "$env:LOCALAPPDATA\spark\spark-agent"
+    [string]$InstallDir = "$env:LOCALAPPDATA\spark\spark-agent",
+    # Install from a fork, e.g. -RepoUrl https://github.com/<you>/spark.git
+    [string]$RepoUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,6 +30,14 @@ $ErrorActionPreference = "Stop"
 
 $RepoUrlSsh = "git@github.com:automatedigital/spark.git"
 $RepoUrlHttps = "https://github.com/automatedigital/spark.git"
+$RepoArchiveBase = "https://github.com/automatedigital/spark"
+if ($RepoUrl) {
+    $RepoUrlSsh = $RepoUrl
+    $RepoUrlHttps = $RepoUrl
+    if ($RepoUrl -match '^https://github\.com/([^/]+)/([^/]+?)(\.git)?/?$') {
+        $RepoArchiveBase = "https://github.com/$($Matches[1])/$($Matches[2])"
+    }
+}
 $PythonVersion = "3.11"
 $NodeVersion = "22"
 
@@ -461,8 +471,8 @@ function Install-Repository {
             if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
             Write-Warn "Git clone failed - downloading ZIP archive instead..."
             try {
-                $zipUrl = "https://github.com/automatedigital/spark/archive/refs/heads/$Branch.zip"
-                $zipPath = "$env:TEMP\spark-agent-$Branch.zip"
+                $zipUrl = "$RepoArchiveBase/archive/refs/heads/$Branch.zip"
+                $zipPath = "$env:TEMP\spark-agent-$($Branch -replace '[\\/]', '-').zip"
                 $extractPath = "$env:TEMP\spark-agent-extract"
                 
                 Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing

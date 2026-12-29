@@ -104,7 +104,7 @@ spark gateway setup        # Interactive setup for all messaging platforms
 ```bash
 spark gateway              # Run in foreground
 spark gateway setup        # Configure messaging platforms interactively
-spark gateway install      # Install as a user service (Linux) / launchd service (macOS)
+spark gateway install      # Install as a user service (Linux), launchd agent (macOS) or Task Scheduler task (Windows)
 sudo spark gateway install --system   # Linux only: install a boot-time system service
 spark gateway start        # Start the default service
 spark gateway stop         # Stop the default service
@@ -346,6 +346,21 @@ launchd plists are static. If you install new tools after setting up the gateway
 :::info Multiple installations
 Each `SPARK_HOME` directory gets its own launchd label. The default `~/.spark` uses `ai.spark.gateway`; other installations use `ai.spark.gateway-<suffix>`.
 :::
+
+### Windows (Task Scheduler)
+
+```powershell
+spark gateway install               # Register a per-user scheduled task (no admin needed)
+spark gateway start                 # Start the service
+spark gateway stop                  # Drain sessions and stop
+spark gateway restart               # Drain and restart
+spark gateway status --deep         # Status plus recent log lines
+Get-Content "$env:LOCALAPPDATA\spark\logs\gateway.service.log" -Wait   # View process output
+```
+
+The task `\Spark\spark-gateway` (or `\Spark\spark-gateway-<suffix>` per `SPARK_HOME`) starts when you sign in and runs a small supervisor under `pythonw.exe`. The supervisor gives the same semantics as the systemd unit: an immediate restart when the gateway asks for one, a 5–60 second back-off after crashes, and no restart after `spark gateway stop`. Stop and restart requests let active sessions drain before the gateway exits.
+
+Because the task runs at sign-in rather than at boot, the gateway is offline while no one is signed in. For an always-on gateway, keep a user session signed in or run Spark on a Linux host.
 
 ## Platform Toolsets
 

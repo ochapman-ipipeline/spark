@@ -66,6 +66,16 @@ After install, reload your shell so `spark` is on your `PATH`:
 source ~/.bashrc   # or: source ~/.zshrc
 ```
 
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/automatedigital/spark/main/scripts/install.ps1 | iex
+```
+
+Spark runs natively on Windows 10/11: the terminal tool uses PowerShell, the
+gateway installs as a Task Scheduler service, and code execution and the web UI
+terminal work without WSL. See [Native Windows](./docs/getting-started/installation.md#native-windows).
+
 ### macOS Desktop App
 
 A native **Spark.app** bundles the Web UI and Python backend in one drag-to-install package — no separate `spark dashboard` step.
@@ -264,7 +274,7 @@ Full reference: [Slash commands](./docs/cli/slash-commands.md).
 ## Requirements
 
 - **Git** — the installer clones the repo and sets up the environment.
-- **macOS, Linux, or WSL2** for the documented CLI/source installation. The separate native Windows desktop path is a beta workflow; consult its release notes for support and validation.
+- **macOS, Linux, native Windows 10/11 (PowerShell), or WSL2** for the CLI/source installation. The native Windows desktop package is a separate beta workflow; consult its release notes for support and validation.
 - **Python 3.11+** — Installed for you by the official installer (via `uv` on desktop).
 
 ---
