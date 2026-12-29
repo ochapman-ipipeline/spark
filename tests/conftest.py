@@ -94,6 +94,28 @@ def _reset_tool_interrupts():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_task_scheduler(monkeypatch):
+    """Never let a test register or run a real Windows scheduled task.
+
+    `spark gateway install/start` reach the Task Scheduler backend on Windows;
+    tests that need it mock `_schtasks` explicitly (that override wins).
+    """
+    if sys.platform == "win32":
+        import subprocess as _subprocess
+
+        from spark_cli import gateway_windows
+
+        def _blocked(*args, check=True):
+            message = "Task Scheduler is disabled in tests; mock spark_cli.gateway_windows._schtasks"
+            if check:
+                raise _subprocess.CalledProcessError(1, ["schtasks", *args], output="", stderr=message)
+            return _subprocess.CompletedProcess(["schtasks", *args], 1, "", message)
+
+        monkeypatch.setattr(gateway_windows, "_schtasks", _blocked)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_spark_home(tmp_path, monkeypatch):
     """Redirect app auth/state homes so tests never write to real user data."""
     fake_home = tmp_path / "spark_test"
