@@ -339,6 +339,7 @@ def test_final_symlinks_rejected_by_routes_and_listing(client, tmp_path, scope, 
 
 
 @pytest.mark.parametrize("nofollow", [True, False])
+@pytest.mark.usefixtures("symlinks_required")
 def test_read_rejects_symlink_inserted_at_open(client, tmp_path, monkeypatch, nofollow):
     if not nofollow:
         monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
@@ -389,6 +390,7 @@ def test_symlink_inserted_while_waiting_for_lock_is_rejected(tmp_path, monkeypat
     assert path.is_symlink()
 
 
+@pytest.mark.usefixtures("symlinks_required")
 def test_last_instant_symlink_cannot_redirect_atomic_save(tmp_path, monkeypatch):
     revision = save("original")["revision"]
     path = routes._canvas_path("global", None, "board")
@@ -483,6 +485,7 @@ def test_git_revert_and_project_alias_cannot_split_process_lock(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.usefixtures("symlinks_required")
 def test_symlink_inserted_during_serialization_rejects_save_and_cleans_temp(tmp_path, monkeypatch):
     revision = save("original")["revision"]
     path = routes._canvas_path("global", None, "board")

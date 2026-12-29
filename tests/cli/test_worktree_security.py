@@ -124,7 +124,10 @@ class TestWorktreeIncludeSecurity:
             assert info is not None
 
             linked_dir = Path(info["path"]) / ".venv"
-            assert linked_dir.is_symlink()
+            from core.fs_links import is_directory_link
+
+            # A junction on Windows when symlinks need Developer Mode.
+            assert is_directory_link(linked_dir)
             assert (linked_dir / "lib" / "marker.txt").read_text() == "venv marker"
         finally:
             _force_remove_worktree(info)

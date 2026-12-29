@@ -115,7 +115,10 @@ def test_open_worktree_idempotent_symlink_keeps_dirty_parent_and_active_child(ow
     value = first.json()
     entry = get_spark_home() / "workspace" / value["project_slug"]
     inode = entry.lstat().st_ino
-    assert entry.is_symlink() and entry.resolve() == Path(record.path).resolve()
+    from core.fs_links import is_directory_link
+
+    # A junction on Windows when symlinks need Developer Mode.
+    assert is_directory_link(entry) and entry.resolve() == Path(record.path).resolve()
     assert client.post(endpoint("compressed") + "/worktree").json() == value
     assert entry.lstat().st_ino == inode
     assert git(repo, "status", "--porcelain") == before

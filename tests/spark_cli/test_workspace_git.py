@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -48,6 +49,19 @@ def _make_plain_project(slug: str = "plain"):
 
 git_missing = shutil.which("git") is None
 pytestmark = pytest.mark.skipif(git_missing, reason="git not installed")
+
+
+@pytest.fixture(autouse=True)
+def _lf_text_files(monkeypatch):
+    """Write fixtures with LF on every platform so diff assertions are exact."""
+    from pathlib import Path
+
+    original = Path.write_text
+
+    def write_text(self, data, encoding=None, errors=None, newline="\n"):
+        return original(self, data, encoding=encoding, errors=errors, newline=newline)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
 
 
 def test_status_non_git(client):
@@ -201,18 +215,26 @@ EXACT_PATHS = [
     "carriage\rname.txt", "literal -> arrow.txt", '"quoted.txt"',
     " leading and trailing.txt ", "back\\slash.txt",
 ]
+# Characters NTFS forbids in names (and trailing spaces it strips).
+_WINDOWS_INVALID_NAME = set('\t\n\r<>:"|?*\\')
+
+
+def _skip_unrepresentable_name(name: str) -> None:
+    if sys.platform == "win32" and (set(name) & _WINDOWS_INVALID_NAME or name != name.rstrip(" .")):
+        pytest.skip("file name cannot exist on Windows")
 
 
 @pytest.mark.parametrize("path", EXACT_PATHS)
 @pytest.mark.parametrize("tracked", [False, True], ids=["untracked", "tracked"])
 def test_exact_path_status_diff_revert(client, path, tracked):
+    _skip_unrepresentable_name(path)
     project = _make_repo()
     target = project / path
     if tracked:
-        target.write_text("original\n", encoding="utf-8")
+        target.write_text("original\n", encoding="utf-8", newline="\n")
         _git(project, "add", "--", path)
         _git(project, "commit", "-qm", "track exact path")
-    target.write_text("changed\nsecond\n", encoding="utf-8")
+    target.write_text("changed\nsecond\n", encoding="utf-8", newline="\n")
 
     response = client.get("/api/workspace/projects/repo/git/status")
     assert response.status_code == 200
@@ -229,7 +251,7 @@ def test_exact_path_status_diff_revert(client, path, tracked):
     reverted = client.post("/api/workspace/projects/repo/git/revert", json={"path": returned_path})
     assert reverted.status_code == 200
     if tracked:
-        assert target.read_text() == "original\n"
+        assert target.read_bytes() == b"original\n"
     else:
         assert not target.exists()
     assert client.get("/api/workspace/projects/repo/git/status").json()["files"] == []
@@ -239,6 +261,7 @@ def test_exact_rename_records_and_following_file(client):
     project = _make_repo()
     source = 'old\t"café -> source.txt'
     destination = '"new\n雪 -> destination.txt"'
+    _skip_unrepresentable_name(source)
     original = "".join(f"line {i}\n" for i in range(30))
     (project / source).write_text(original, encoding="utf-8")
     _git(project, "add", "--", source)
@@ -264,6 +287,8 @@ def test_exact_rename_records_and_following_file(client):
 
 
 def test_non_utf8_tree_name_is_disabled_with_valid_neighbor(client):
+    if sys.platform == "win32":
+        pytest.skip("raw non-UTF-8 bytes cannot be passed as a process argument on Windows")
     project = _make_repo()
     blob = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"], cwd=project,
@@ -304,6 +329,7 @@ def test_non_utf8_tree_name_is_disabled_with_valid_neighbor(client):
 @pytest.mark.parametrize("path", ["[ab].txt", "*.txt", ":(glob)*.txt", "?.txt"])
 @pytest.mark.parametrize("tracked", [True, False])
 def test_literal_pathspec_diff_and_discard_preserve_neighbor(client, path, tracked):
+    _skip_unrepresentable_name(path)
     project = _make_repo()
     literal = project / path
     if tracked:

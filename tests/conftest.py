@@ -33,6 +33,52 @@ if sys.platform == "win32":
     ntpath.expanduser = _expanduser_with_posix_fallback
 
 
+_WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
+
+
+def _skip_if_symlinks_unavailable(exc: BaseException) -> None:
+    # Creating symlinks on Windows needs Developer Mode or admin rights; tests
+    # that build symlink fixtures cannot run without it.
+    if sys.platform == "win32" and getattr(exc, "winerror", None) == _WINDOWS_SYMLINK_PRIVILEGE_ERROR:
+        pytest.skip("creating symlinks on Windows requires Developer Mode or administrator rights")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    try:
+        return (yield)
+    except OSError as exc:
+        _skip_if_symlinks_unavailable(exc)
+        raise
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    try:
+        return (yield)
+    except OSError as exc:
+        _skip_if_symlinks_unavailable(exc)
+        raise
+
+
+_SYMLINKS_SUPPORTED: bool | None = None
+
+
+@pytest.fixture
+def symlinks_required(tmp_path_factory):
+    """Skip tests that inject symlinks mid-operation when the OS forbids them."""
+    global _SYMLINKS_SUPPORTED
+    if _SYMLINKS_SUPPORTED is None:
+        probe = tmp_path_factory.mktemp("symlink-probe")
+        try:
+            (probe / "link").symlink_to(probe / "target")
+            _SYMLINKS_SUPPORTED = True
+        except OSError:
+            _SYMLINKS_SUPPORTED = False
+    if not _SYMLINKS_SUPPORTED:
+        pytest.skip("creating symlinks requires Developer Mode or administrator rights on Windows")
+
+
 @pytest.fixture(autouse=True)
 def _isolate_spark_home(tmp_path, monkeypatch):
     """Redirect app auth/state homes so tests never write to real user data."""

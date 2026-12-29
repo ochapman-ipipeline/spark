@@ -157,6 +157,7 @@ def test_directory_traversal_rejected(uploads, tmp_path):
 
 
 @pytest.mark.parametrize("scope", ["project", "global"])
+@pytest.mark.usefixtures("symlinks_required")
 def test_final_symlink_swapped_during_upload_read(uploads, tmp_path, monkeypatch, scope):
     client, root, project = uploads
     dest = project if scope == "project" else root / "files"
@@ -386,6 +387,7 @@ else:
 
 @pytest.mark.skipif(os.name != "nt", reason="native Windows handle contract")
 @pytest.mark.parametrize("scope", ["project", "global"])
+@pytest.mark.usefixtures("symlinks_required")
 def test_windows_final_handle_rejects_swap(uploads, tmp_path, monkeypatch, scope):
     client, root, project = uploads
     dest = project if scope == "project" else root / "files"
