@@ -1839,10 +1839,18 @@ def _terminal_command_argv(command: str) -> list[str]:
     return [shell, "-lc", command]
 
 
+def _interactive_shell() -> str:
+    if sys.platform == "win32":
+        from tools.environments.local import _find_windows_shell
+
+        return _find_windows_shell()
+    return os.environ.get("SHELL") or "/bin/bash"
+
+
 @router.post("/projects/{slug}/terminal/runs")
 def start_terminal_run(slug: str, body: TerminalRunCreate | None = None):
     project_dir = _project_dir(slug)
-    command = body.command.strip() if body and body.command.strip() else os.environ.get("SHELL") or "/bin/bash"
+    command = body.command.strip() if body and body.command.strip() else _interactive_shell()
 
     _prune_terminal_runs()
     run_id = f"wterm_{uuid.uuid4().hex[:16]}"
@@ -1865,9 +1873,88 @@ def start_terminal_run(slug: str, body: TerminalRunCreate | None = None):
     _terminal_run_queues[run_id] = q
     if body and body.command.strip():
         threading.Thread(target=_run_terminal_command, args=(run_id,), daemon=True).start()
+    elif sys.platform == "win32":
+        threading.Thread(target=_run_terminal_conpty, args=(run_id,), daemon=True).start()
     else:
         threading.Thread(target=_run_terminal_shell, args=(run_id,), daemon=True).start()
     return {"run_id": run_id, "status": "queued", "cwd": str(project_dir)}
+
+
+def _run_terminal_conpty(run_id: str) -> None:
+    """Interactive Windows terminal backed by ConPTY (pywinpty)."""
+    run = _terminal_runs[run_id]
+    pty_proc = None
+    try:
+        with run["lifecycle_lock"]:
+            if run.get("stop_requested"):
+                return
+            try:
+                from winpty import PtyProcess
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Interactive terminals on Windows need pywinpty: pip install 'spark-agent[pty]'"
+                ) from exc
+            pty_proc = PtyProcess.spawn(
+                [str(run["command"]), "-NoLogo"],
+                cwd=str(run["cwd"]),
+                env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"},
+                dimensions=(24, 80),
+            )
+            with _terminal_lock:
+                run["status"] = "running"
+                run["pid"] = pty_proc.pid
+                run["conpty"] = pty_proc
+                run["updated_at"] = time.time()
+            _queue_terminal_event(run_id, {"type": "state", "status": "running"})
+
+        while True:
+            try:
+                text = pty_proc.read(4096)
+            except (EOFError, OSError):
+                break
+            if not text:
+                if not pty_proc.isalive():
+                    break
+                continue
+            with _terminal_lock:
+                run["output"].append(text)
+                run["updated_at"] = time.time()
+            _queue_terminal_event(run_id, {"type": "output", "stream": "pty", "text": text})
+
+        with run["lifecycle_lock"]:
+            exit_code = pty_proc.exitstatus
+            if exit_code is None:
+                try:
+                    exit_code = pty_proc.wait()
+                except Exception:
+                    exit_code = None
+        with _terminal_lock:
+            if run.get("stop_requested"):
+                run["status"] = "stopped"
+            else:
+                run["status"] = "done" if exit_code == 0 else "failed"
+            run["exit_code"] = exit_code
+            run["conpty"] = None
+            run["updated_at"] = time.time()
+        _queue_terminal_event(run_id, {"type": "done", "status": run["status"], "exit_code": exit_code})
+    except Exception as exc:
+        with _terminal_lock:
+            run["status"] = "failed"
+            run["exit_code"] = None
+            run["conpty"] = None
+            run["updated_at"] = time.time()
+            run["output"].append(f"{exc}\n")
+        _queue_terminal_event(run_id, {"type": "output", "stream": "stderr", "text": f"{exc}\n"})
+        _queue_terminal_event(run_id, {"type": "done", "status": "failed", "exit_code": None})
+    finally:
+        if pty_proc is not None and pty_proc.isalive():
+            try:
+                pty_proc.terminate(force=True)
+            except Exception:
+                _log.debug("Ignoring error in _run_terminal_conpty()", exc_info=True)
+        q = _terminal_run_queues.get(run_id)
+        if q is not None:
+            q.put_nowait(None)
 
 
 def _run_terminal_shell(run_id: str) -> None:
@@ -1966,6 +2053,13 @@ def send_terminal_input(slug: str, run_id: str, body: TerminalInput):
     run = _terminal_runs.get(run_id)
     if not run or run.get("slug") != slug:
         raise HTTPException(status_code=404, detail="Run not found")
+    conpty = run.get("conpty")
+    if conpty is not None and run.get("status") == "running":
+        try:
+            conpty.write(body.input)
+        except (OSError, EOFError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True, "run_id": run_id}
     fd = run.get("pty_fd")
     if fd is None or run.get("status") != "running":
         raise HTTPException(status_code=400, detail="Terminal is not running")
@@ -1981,11 +2075,18 @@ def resize_terminal(slug: str, run_id: str, body: TerminalResize):
     run = _terminal_runs.get(run_id)
     if not run or run.get("slug") != slug:
         raise HTTPException(status_code=404, detail="Run not found")
+    rows = max(2, min(200, int(body.rows)))
+    cols = max(10, min(400, int(body.cols)))
+    conpty = run.get("conpty")
+    if conpty is not None and run.get("status") == "running":
+        try:
+            conpty.setwinsize(rows, cols)
+        except (OSError, EOFError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True, "run_id": run_id, "rows": rows, "cols": cols}
     fd = run.get("pty_fd")
     if fd is None or run.get("status") != "running":
         raise HTTPException(status_code=400, detail="Terminal is not running")
-    rows = max(2, min(200, int(body.rows)))
-    cols = max(10, min(400, int(body.cols)))
     if fcntl is None or termios is None:
         raise HTTPException(status_code=501, detail="Terminal resizing is not supported on Windows")
     try:
@@ -2055,14 +2156,20 @@ def stop_terminal_run(slug: str, run_id: str):
     with run["lifecycle_lock"]:
         run["stop_requested"] = True
         proc = run.get("process")
+        conpty = run.get("conpty")
+        exit_code = None
         try:
             if proc is not None:
                 terminate_terminal_process(proc)
+                exit_code = proc.returncode
+            elif conpty is not None:
+                conpty.terminate(force=True)
+                exit_code = conpty.exitstatus
         except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             raise HTTPException(status_code=500, detail="Terminal exit could not be confirmed") from exc
         with _terminal_lock:
             run["status"] = "stopped"
-            run["exit_code"] = proc.returncode if proc is not None else None
+            run["exit_code"] = exit_code
             run["updated_at"] = time.time()
         _queue_terminal_event(run_id, {"type": "state", "status": "stopped"})
     return {"ok": True, "run_id": run_id, "status": run["status"]}

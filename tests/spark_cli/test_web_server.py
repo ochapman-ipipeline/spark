@@ -634,15 +634,16 @@ class TestWebServerEndpoints:
     def test_workspace_terminal_run_streams_output_in_project_cwd(self):
         created = self.client.post("/api/workspace/projects", json={"name": "terminal-test"}).json()
         slug = created["slug"]
+        command = "cd & echo hello-workspace" if sys.platform == "win32" else "pwd; printf 'hello-workspace\\n'"
 
         start = self.client.post(
             f"/api/workspace/projects/{slug}/terminal/runs",
-            json={"command": "pwd; printf 'hello-workspace\\n'"},
+            json={"command": command},
         )
 
         assert start.status_code == 200
         run = start.json()
-        assert run["cwd"].endswith(f"/workspace/{slug}")
+        assert run["cwd"].replace("\\", "/").endswith(f"/workspace/{slug}")
 
         chunks = []
         with self.client.stream(
@@ -656,7 +657,7 @@ class TestWebServerEndpoints:
                     if '"type": "done"' in line:
                         break
 
-        joined = "\n".join(chunks)
+        joined = "\n".join(chunks).replace("\\\\", "/")
         assert f"/workspace/{slug}" in joined
         assert "hello-workspace" in joined
         assert '"exit_code": 0' in joined
@@ -683,9 +684,14 @@ class TestWebServerEndpoints:
         assert resized.json()["rows"] == 33
         assert resized.json()["cols"] == 101
 
+        if sys.platform == "win32":
+            # ConPTY submits on CR (as xterm.js sends); concatenation proves execution, not echo.
+            interactive_input = "Write-Output ('interactive' + '-ok'); exit\r"
+        else:
+            interactive_input = "printf 'interactive-ok\\n'; exit\n"
         sent = self.client.post(
             f"/api/workspace/projects/{slug}/terminal/runs/{run_id}/input",
-            json={"input": "printf 'interactive-ok\\n'; exit\n"},
+            json={"input": interactive_input},
         )
         assert sent.status_code == 200
 
