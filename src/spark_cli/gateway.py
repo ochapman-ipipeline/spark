@@ -207,25 +207,22 @@ def find_gateway_pids(exclude_pids: set | None = None, all_profiles: bool = Fals
 
     try:
         if is_windows():
-            result = subprocess.run(
-                ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
-                capture_output=True, text=True, timeout=10
-            )
-            current_cmd = ""
-            for line in result.stdout.split('\n'):
-                line = line.strip()
-                if line.startswith("CommandLine="):
-                    current_cmd = line[len("CommandLine="):]
-                elif line.startswith("ProcessId="):
-                    pid_str = line[len("ProcessId="):]
-                    if any(p in current_cmd for p in patterns) and (all_profiles or _matches_current_profile(current_cmd)):
-                        try:
-                            pid = int(pid_str)
-                            if pid != os.getpid() and pid not in pids and pid not in _exclude:
-                                pids.append(pid)
-                        except ValueError:
-                            logger.debug("Ignoring error in find_gateway_pids()", exc_info=True)
-                    current_cmd = ""
+            from gateway.status import normalize_cmdline, windows_process_table
+
+            table = windows_process_table()
+            matched: dict[int, int] = {}
+            for pid, parent_pid, command in table:
+                normalized = normalize_cmdline(command)
+                if any(p in normalized for p in patterns) and (all_profiles or _matches_current_profile(normalized)):
+                    matched[pid] = parent_pid
+            # The spark.exe console launcher (and the UTF-8 relaunch) run the
+            # real gateway as a child with the same arguments. Report only the
+            # innermost process; its launchers exit when it does.
+            launcher_pids = set(matched.values())
+            for pid in matched:
+                if pid in launcher_pids or pid == os.getpid() or pid in pids or pid in _exclude:
+                    continue
+                pids.append(pid)
         else:
             result = subprocess.run(
                 ["ps", "eww", "-ax", "-o", "pid=,command="],

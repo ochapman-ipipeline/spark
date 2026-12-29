@@ -181,8 +181,75 @@ def _is_process_alive(pid: int) -> bool:
     return True
 
 
+_GATEWAY_CMDLINE_PATTERNS = (
+    "spark_cli.main gateway",
+    "spark_cli/main.py gateway",
+    "spark gateway",
+    "gateway/run.py",
+)
+
+
+def normalize_cmdline(cmdline: str) -> str:
+    """Normalize a command line so POSIX-style patterns also match on Windows.
+
+    Windows command lines quote paths, use backslashes and name the console
+    launcher ``spark.exe`` (``"C:\\...\\Scripts\\spark.exe" gateway run``).
+    """
+    if not _IS_WINDOWS:
+        return cmdline
+    import re
+
+    normalized = cmdline.replace('"', "").replace("\\", "/")
+    return re.sub(r"(?i)\.exe\b", "", normalized)
+
+
+def windows_process_table(pid: int | None = None) -> list[tuple[int, int, str]]:
+    """Return ``(pid, parent_pid, command_line)`` rows for Windows processes.
+
+    Uses CIM via Windows PowerShell; ``wmic`` is removed from current Windows.
+    """
+    if not _IS_WINDOWS:
+        return []
+    import shutil
+
+    query = "Get-CimInstance Win32_Process"
+    if pid is not None:
+        query += f" -Filter 'ProcessId={int(pid)}'"
+    script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        f"{query} | ForEach-Object {{ ($_.ProcessId, $_.ParentProcessId, $_.CommandLine) -join [char]9 }}"
+    )
+    shell = shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
+    try:
+        result = subprocess.run(
+            [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        logger.debug("Windows process query failed", exc_info=True)
+        return []
+
+    rows: list[tuple[int, int, str]] = []
+    for line in result.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            rows.append((int(parts[0]), int(parts[1]), parts[2].strip()))
+        except ValueError:
+            continue
+    return rows
+
+
 def _read_process_cmdline(pid: int) -> str | None:
     """Return the process command line as a space-separated string."""
+    if _IS_WINDOWS:
+        rows = windows_process_table(pid)
+        return (rows[0][2] or None) if rows else None
     cmdline_path = Path(f"/proc/{pid}/cmdline")
     try:
         raw = cmdline_path.read_bytes()
@@ -200,13 +267,8 @@ def _looks_like_gateway_process(pid: int) -> bool:
     if not cmdline:
         return False
 
-    patterns = (
-        "spark_cli.main gateway",
-        "spark_cli/main.py gateway",
-        "spark gateway",
-        "gateway/run.py",
-    )
-    return any(pattern in cmdline for pattern in patterns)
+    normalized = normalize_cmdline(cmdline)
+    return any(pattern in normalized for pattern in _GATEWAY_CMDLINE_PATTERNS)
 
 
 def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
@@ -225,14 +287,8 @@ def _record_looks_like_gateway(record: dict[str, Any]) -> bool:
     if not isinstance(argv, list) or not argv:
         return False
 
-    cmdline = " ".join(str(part) for part in argv)
-    patterns = (
-        "spark_cli.main gateway",
-        "spark_cli/main.py gateway",
-        "spark gateway",
-        "gateway/run.py",
-    )
-    return any(pattern in cmdline for pattern in patterns)
+    cmdline = normalize_cmdline(" ".join(str(part) for part in argv))
+    return any(pattern in cmdline for pattern in _GATEWAY_CMDLINE_PATTERNS)
 
 
 def _build_pid_record() -> dict:

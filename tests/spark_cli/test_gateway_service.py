@@ -1,15 +1,19 @@
 """Tests for gateway service management helpers."""
 
 import os
-import pwd
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 import spark_cli.gateway as gateway_cli
 from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
     GATEWAY_SERVICE_RESTART_EXIT_CODE,
 )
+
+# systemd/launchd service management only; these helpers resolve POSIX users.
+pwd = pytest.importorskip("pwd")
 
 
 class TestSystemdServiceRefresh:

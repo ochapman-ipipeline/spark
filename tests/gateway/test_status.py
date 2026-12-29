@@ -101,6 +101,21 @@ class TestGatewayPidState:
 
         assert status.get_running_pid() == os.getpid()
 
+    def test_windows_console_launcher_argv_is_recognised_as_gateway(self, monkeypatch):
+        monkeypatch.setattr(status, "_IS_WINDOWS", True)
+        record = {
+            "kind": "spark-gateway",
+            "argv": [r"C:\Users\Test User\spark\venv\Scripts\spark.exe", "gateway", "run"],
+        }
+        assert status._record_looks_like_gateway(record)
+
+        monkeypatch.setattr(
+            status,
+            "_read_process_cmdline",
+            lambda pid: r'"C:\venv\Scripts\python.exe" "C:\venv\Scripts\spark.exe" gateway run',
+        )
+        assert status._looks_like_gateway_process(4242)
+
     def test_windows_get_running_pid_uses_nondestructive_process_query(self, tmp_path, monkeypatch):
         monkeypatch.setenv("SPARK_HOME", str(tmp_path))
         (tmp_path / "gateway.pid").write_text(json.dumps({
@@ -252,6 +267,7 @@ class TestScopedLocks:
         }))
 
         monkeypatch.setattr(status.os, "kill", lambda pid, sig: None)
+        monkeypatch.setattr(status, "_is_process_alive", lambda pid: True)
         monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 123)
 
         acquired, existing = status.acquire_scoped_lock("telegram-bot-token", "secret", metadata={"platform": "telegram"})

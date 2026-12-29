@@ -842,6 +842,24 @@ class TestFindGatewayPidsExclude:
 
         assert pids == [100]
 
+    def test_windows_reports_innermost_gateway_behind_launchers(self, monkeypatch):
+        from gateway import status
+
+        monkeypatch.setattr(gateway_cli, "is_windows", lambda: True)
+        monkeypatch.setattr(status, "_IS_WINDOWS", True)
+        monkeypatch.setattr(gateway_cli, "_get_service_pids", lambda: set())
+        monkeypatch.setattr(gateway_cli, "_profile_arg", lambda spark_home=None: "")
+        monkeypatch.setattr("os.getpid", lambda: 999)
+        exe = r"C:\Users\me\AppData\Local\spark\spark-agent\venv\Scripts"
+        monkeypatch.setattr(status, "windows_process_table", lambda pid=None: [
+            (10, 1, f'"{exe}\\spark.exe" gateway run'),
+            (11, 10, f'"{exe}\\python.exe" "{exe}\\spark.exe" gateway run'),
+            (12, 11, f'"{exe}\\python.exe" "{exe}\\spark.exe" gateway run'),
+            (20, 1, f'"{exe}\\python.exe" -m http.server'),
+        ])
+
+        assert gateway_cli.find_gateway_pids() == [12]
+
 
 # ---------------------------------------------------------------------------
 # Gateway mode writes exit code before restart (#8300)
