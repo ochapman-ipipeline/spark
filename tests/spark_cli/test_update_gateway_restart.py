@@ -6,6 +6,7 @@ rather than leaving zombie processes or telling users to manually restart
 when launchd will auto-respawn.
 """
 
+import os
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
@@ -169,6 +170,7 @@ class TestLaunchdPlistReplace:
         assert replace_idx == run_idx + 1
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 class TestLaunchdPlistPath:
     def test_plist_contains_environment_variables(self):
         plist = gateway_cli.generate_launchd_plist()
@@ -254,6 +256,7 @@ class TestLaunchdPlistCurrentness:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 class TestLaunchdPlistRefresh:
     """refresh_launchd_plist_if_needed rewrites stale plists (like systemd's
     refresh_systemd_unit_if_needed)."""
@@ -559,6 +562,7 @@ class TestCmdUpdateSystemService:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 class TestServicePidExclusion:
     """After restarting a service, the stale-process sweep must NOT kill
     the freshly-spawned service PID.  This was the root cause of the bug

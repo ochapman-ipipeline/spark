@@ -1,7 +1,10 @@
 """Tests for spark_cli.gateway."""
 
+import os
 from types import SimpleNamespace
 from unittest.mock import patch, call
+
+import pytest
 
 import spark_cli.gateway as gateway
 
@@ -39,6 +42,7 @@ class TestSystemdLingerStatus:
         assert gateway.get_systemd_linger_status() == (None, "not supported in Termux")
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 def test_systemd_status_warns_when_linger_disabled(monkeypatch, tmp_path, capsys):
     unit_path = tmp_path / "spark-gateway.service"
     unit_path.write_text("[Unit]\n")
@@ -63,6 +67,7 @@ def test_systemd_status_warns_when_linger_disabled(monkeypatch, tmp_path, capsys
     assert "loginctl enable-linger" in out
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 def test_systemd_install_checks_linger_status(monkeypatch, tmp_path, capsys):
     unit_path = tmp_path / "systemd" / "user" / "spark-gateway.service"
 
@@ -147,6 +152,7 @@ def test_conflicting_systemd_units_warning(monkeypatch, tmp_path, capsys):
     assert "--system" in out
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 def test_install_linux_gateway_from_setup_system_choice_without_root_prints_followup(monkeypatch, capsys):
     monkeypatch.setattr(gateway, "prompt_linux_gateway_install_scope", lambda: "system")
     monkeypatch.setattr(gateway.os, "geteuid", lambda: 1000)
@@ -161,6 +167,7 @@ def test_install_linux_gateway_from_setup_system_choice_without_root_prints_foll
     assert "sudo spark gateway start --system" in out
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="simulates systemd/launchd on a POSIX host")
 def test_install_linux_gateway_from_setup_system_choice_as_root_installs(monkeypatch):
     monkeypatch.setattr(gateway, "prompt_linux_gateway_install_scope", lambda: "system")
     monkeypatch.setattr(gateway.os, "geteuid", lambda: 0)
