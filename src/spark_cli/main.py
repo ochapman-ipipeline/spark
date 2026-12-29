@@ -7917,4 +7917,7 @@ Examples:
 
 
 if __name__ == "__main__":
+    from spark_cli.launcher import ensure_utf8_mode
+
+    ensure_utf8_mode()
     main()

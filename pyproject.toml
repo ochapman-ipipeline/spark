@@ -36,6 +36,8 @@ dependencies = [
   "edge-tts>=7.2.7,<8",
   # Skills Hub (GitHub App JWT auth — optional, only needed for bot identity)
   "PyJWT[crypto]>=2.12.0,<3",  # CVE-2026-32597
+  # Windows Python ships without curses; interactive menus need it.
+  "windows-curses>=2.4.0,<3; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -143,9 +145,9 @@ all = [
 ]
 
 [project.scripts]
-spark = "spark_cli.main:main"
-spark-agent = "core.run_agent:main"
-spark-acp = "acp_adapter.entry:main"
+spark = "spark_cli.launcher:spark"
+spark-agent = "spark_cli.launcher:spark_agent"
+spark-acp = "spark_cli.launcher:spark_acp"
 
 [tool.setuptools.package-data]
 spark_cli = ["web_dist/**/*"]

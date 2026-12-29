@@ -112,7 +112,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    # UTF-8 mode: Windows would otherwise read/write text with the ANSI code page.
+    [("X utf8", None, "OPTION")],
     exclude_binaries=True,
     name="spark-server",
     debug=False,
