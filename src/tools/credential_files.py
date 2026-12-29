@@ -95,7 +95,7 @@ def register_credential_file(
         logger.debug("credential_files: skipping %s (not found)", resolved)
         return False
 
-    container_path = f"{container_base.rstrip('/')}/{relative_path}"
+    container_path = f"{container_base.rstrip('/')}/{relative_path.replace(os.sep, '/')}"
     _get_registered()[container_path] = str(resolved)
     logger.debug("credential_files: registered %s -> %s", resolved, container_path)
     return True
@@ -159,7 +159,7 @@ def _load_config_files() -> list[dict[str, str]]:
                         continue
                     resolved_path = host_path.resolve()
                     if resolved_path.is_file():
-                        container_path = f"/root/.spark/{rel}"
+                        container_path = f"/root/.spark/{rel.replace(os.sep, '/')}"
                         result.append({
                             "host_path": str(resolved_path),
                             "container_path": container_path,
@@ -310,7 +310,7 @@ def iter_skills_files(
             rel = item.relative_to(skills_dir)
             result.append({
                 "host_path": str(item),
-                "container_path": f"{container_root}/{rel}",
+                "container_path": f"{container_root}/{rel.as_posix()}",
             })
 
     # Include external skill dirs
@@ -326,7 +326,7 @@ def iter_skills_files(
                 rel = item.relative_to(ext_dir)
                 result.append({
                     "host_path": str(item),
-                    "container_path": f"{container_root}/{rel}",
+                    "container_path": f"{container_root}/{rel.as_posix()}",
                 })
     except ImportError:
         logger.debug("Ignoring error in iter_skills_files()", exc_info=True)
@@ -394,7 +394,7 @@ def iter_cache_files(
             rel = item.relative_to(host_dir)
             result.append({
                 "host_path": str(item),
-                "container_path": f"{container_root}/{rel}",
+                "container_path": f"{container_root}/{rel.as_posix()}",
             })
     return result
 

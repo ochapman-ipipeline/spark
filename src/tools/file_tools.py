@@ -116,6 +116,21 @@ _SENSITIVE_PATH_PREFIXES = (
 _SENSITIVE_EXACT_PATHS = {"/var/run/docker.sock", "/run/docker.sock"}
 
 
+def _windows_sensitive_prefixes() -> tuple[str, ...]:
+    """System locations on Windows, compared case-insensitively."""
+    roots = []
+    for var, default in (
+        ("SystemRoot", r"C:\Windows"),
+        ("ProgramFiles", r"C:\Program Files"),
+        ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ):
+        roots.append(os.path.normcase(os.path.normpath(os.environ.get(var) or default)) + os.sep)
+    return tuple(roots)
+
+
+_WINDOWS_SENSITIVE_EXACT_PATHS = {os.path.normcase(r"\\.\pipe\docker_engine")}
+
+
 def _check_sensitive_path(filepath: str) -> str | None:
     """Return an error message if the path targets a sensitive system location."""
     try:
@@ -145,6 +160,13 @@ def _check_sensitive_path(filepath: str) -> str | None:
             return _err
     if resolved in _SENSITIVE_EXACT_PATHS or normalized in _SENSITIVE_EXACT_PATHS:
         return _err
+    if os.name == "nt":
+        candidates = {os.path.normcase(resolved), os.path.normcase(normalized)}
+        if candidates & _WINDOWS_SENSITIVE_EXACT_PATHS:
+            return _err
+        prefixes = _windows_sensitive_prefixes()
+        if any(candidate.startswith(prefixes) for candidate in candidates):
+            return _err
     return None
 
 

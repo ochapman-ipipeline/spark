@@ -29,24 +29,43 @@ ERRORS = {"connection_failed", "sdk_unavailable", "auth_unsupported", "timeout",
 
 
 def run_probe(config: dict, cancel: threading.Event, timeout: float = 15, *, profile: str | None = None) -> dict:
-    if os.name != "posix":
+    windows = os.name == "nt"
+    if os.name != "posix" and not windows:
         return {"error": "unsupported_platform", "tool_count": None, "duration_ms": 0}
 
     if cancel.is_set():
         return {"error": "cancelled", "tool_count": None, "duration_ms": 0}
-    try:
-        subprocess.run(["ps", "-axo", "pid=,ppid="], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=1, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return {"error": "unsupported_platform", "tool_count": None, "duration_ms": 0}
+    if not windows:
+        try:
+            subprocess.run(["ps", "-axo", "pid=,ppid="], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=1, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return {"error": "unsupported_platform", "tool_count": None, "duration_ms": 0}
     start = time.monotonic()
     result = {"error": "invalid_result", "tool_count": None, "duration_ms": 0}
     with tempfile.TemporaryFile() as output:
+        if windows:
+            # A kill-on-close job owns the probe and everything it spawns.
+            popen_kwargs: dict[str, Any] = {"creationflags": (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )}
+        else:
+            popen_kwargs = {"start_new_session": True}
         proc = subprocess.Popen(
             [sys.executable, "-m", "spark_cli.mcp_probe"], stdin=subprocess.PIPE,
-            stdout=output, stderr=subprocess.DEVNULL, start_new_session=True,
+            stdout=output, stderr=subprocess.DEVNULL,
             env={**os.environ, **({"SPARK_HOME": profile} if profile else {})},
+            **popen_kwargs,
         )
+        job = None
+        if windows:
+            from core.windows_job import KillOnCloseJob
+
+            try:
+                job = KillOnCloseJob()
+                job.assign(proc)
+            except OSError:
+                job = None
         descendants: set[int] = set()
         try:
             payload = json.dumps(config).encode()
@@ -54,17 +73,18 @@ def run_probe(config: dict, cancel: threading.Event, timeout: float = 15, *, pro
                 return result
             first = True
             while True:
-                table = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True,
-                                       timeout=1, check=True, text=True).stdout
-                parents = {int(row.split()[0]): int(row.split()[1])
-                           for row in table.splitlines() if len(row.split()) == 2}
-                owned = {proc.pid}
-                for _ in range(32):
-                    found = {pid for pid, parent in parents.items() if parent in owned}
-                    if found <= owned:
-                        break
-                    owned.update(found)
-                descendants.update(owned - {proc.pid})
+                if not windows:
+                    table = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True,
+                                           timeout=1, check=True, text=True).stdout
+                    parents = {int(row.split()[0]): int(row.split()[1])
+                               for row in table.splitlines() if len(row.split()) == 2}
+                    owned = {proc.pid}
+                    for _ in range(32):
+                        found = {pid for pid, parent in parents.items() if parent in owned}
+                        if found <= owned:
+                            break
+                        owned.update(found)
+                    descendants.update(owned - {proc.pid})
                 if cancel.is_set():
                     result["error"] = "cancelled"
                     break
@@ -90,17 +110,25 @@ def run_probe(config: dict, cancel: threading.Event, timeout: float = 15, *, pro
         except Exception:
             pass
         finally:
-            # SDK stdio children can have their own process groups. Kill owned
-            # descendants as well as the probe group before reaping the probe.
-            for child in descendants:
+            if windows:
+                if job is not None:
+                    job.close()
+                else:
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    proc.kill()
+            else:
+                # SDK stdio children can have their own process groups. Kill owned
+                # descendants as well as the probe group before reaping the probe.
+                for child in descendants:
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 try:
-                    os.kill(child, signal.SIGKILL)
+                    os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             proc.wait(timeout=2)
     result["duration_ms"] = round((time.monotonic() - start) * 1000)
     return result

@@ -30,8 +30,10 @@ def test_timeout_cleans_owned_server(tmp_path):
     result = readiness.run_probe(config('stall', pidfile), threading.Event(), timeout=3)
     assert result['error'] == 'timeout'
     pid = int(pidfile.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    from gateway.status import _is_process_alive
+
+    # Non-destructive liveness check (os.kill(pid, 0) terminates on Windows).
+    assert not _is_process_alive(pid)
 
 
 def test_cancel():
@@ -134,8 +136,9 @@ def test_two_real_probes_slow_does_not_block_fast(monkeypatch, tmp_path):
     finally:
         owner.summaries({})
         owner.pool.shutdown(wait=True)
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pidfile.read_text()), 0)
+    from gateway.status import _is_process_alive
+
+    assert not _is_process_alive(int(pidfile.read_text()))
 
 
 def test_create_keeps_credentials_out_of_response(monkeypatch):

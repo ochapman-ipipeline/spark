@@ -79,6 +79,7 @@ class TestSafeWriteRoot:
         assert _is_write_denied(os.path.expanduser("~/.ssh/id_rsa")) is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX system paths; Windows locations are covered below")
 class TestCheckSensitivePathMacOSBypass:
     """Verify _check_sensitive_path blocks /private/etc paths (issue #8734)."""
 
@@ -105,6 +106,25 @@ class TestCheckSensitivePathMacOSBypass:
     def test_safe_path_allowed(self):
         from tools.file_tools import _check_sensitive_path
         assert _check_sensitive_path("/tmp/safe_file.txt") is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system locations")
+class TestCheckSensitivePathWindows:
+    def test_system_locations_blocked_case_insensitively(self, monkeypatch):
+        from tools.file_tools import _check_sensitive_path
+
+        monkeypatch.setenv("SystemRoot", r"C:\Windows")
+        monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+        assert _check_sensitive_path(r"C:\Windows\System32\drivers\etc\hosts") is not None
+        assert _check_sensitive_path(r"c:\windows\system32\config\SAM") is not None
+        assert _check_sensitive_path("C:/Program Files/App/app.exe") is not None
+        assert _check_sensitive_path(r"\\.\pipe\docker_engine") is not None
+
+    def test_user_locations_allowed(self, tmp_path):
+        from tools.file_tools import _check_sensitive_path
+
+        assert _check_sensitive_path(str(tmp_path / "notes.txt")) is None
+        assert _check_sensitive_path(r"C:\Windows-projects\notes.txt") is None
 
 
 if __name__ == "__main__":
