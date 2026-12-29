@@ -31,7 +31,15 @@ _RST = "\033[0m"
 
 def cprint(text: str):
     """Print ANSI-colored text through prompt_toolkit's renderer."""
-    _pt_print(_PT_ANSI(text))
+    try:
+        _pt_print(_PT_ANSI(text))
+    except Exception as exc:
+        # On Windows prompt_toolkit needs a real console; redirected output has none.
+        if type(exc).__name__ != "NoConsoleScreenBufferError":
+            raise
+        from tools.ansi_strip import strip_ansi
+
+        print(strip_ansi(text))
 
 
 # =========================================================================

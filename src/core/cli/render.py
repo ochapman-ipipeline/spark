@@ -101,4 +101,13 @@ def _cprint(text: str):
     StdoutProxy.  Routing through print_formatted_text(ANSI(...)) lets
     prompt_toolkit parse the escapes and render real colors.
     """
-    _pt_print(_PT_ANSI(text))
+    try:
+        _pt_print(_PT_ANSI(text))
+    except Exception as exc:
+        # On Windows prompt_toolkit needs a real console; redirected output
+        # (files, pipes, CI, captured subprocesses) has none.
+        if type(exc).__name__ != "NoConsoleScreenBufferError":
+            raise
+        from tools.ansi_strip import strip_ansi
+
+        print(strip_ansi(text))

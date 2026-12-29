@@ -2949,7 +2949,7 @@ class GatewayRunner:
                 from agent.skill_commands import build_plan_path, build_skill_invocation_message
 
                 user_instruction = event.get_command_args().strip()
-                plan_path = build_plan_path(user_instruction)
+                plan_path = build_plan_path(user_instruction).as_posix()
                 event.text = build_skill_invocation_message(
                     "/plan",
                     user_instruction,
@@ -3111,7 +3111,12 @@ class GatewayRunner:
                     if exec_cmd:
                         try:
                             _MAX_OUTPUT_BYTES = 10 * 1024 * 1024
-                            args = shlex.split(exec_cmd)
+                            if sys.platform == "win32":
+                                # Match the CLI (shell=True): builtins such as echo
+                                # live in cmd.exe, and POSIX shlex would mangle paths.
+                                args = [os.environ.get("COMSPEC") or "cmd.exe", "/d", "/s", "/c", exec_cmd]
+                            else:
+                                args = shlex.split(exec_cmd)
                             proc = await asyncio.create_subprocess_exec(
                                 *args,
                                 stdout=asyncio.subprocess.PIPE,

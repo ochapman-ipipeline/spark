@@ -1748,7 +1748,8 @@ class _CommandHandlersMixin:
         parts = cmd.strip().split(maxsplit=1)
         user_instruction = parts[1].strip() if len(parts) > 1 else ""
 
-        plan_path = build_plan_path(user_instruction)
+        # POSIX separators: the path may be used by a remote (POSIX) backend.
+        plan_path = build_plan_path(user_instruction).as_posix()
         msg = build_skill_invocation_message(
             "/plan",
             user_instruction,
