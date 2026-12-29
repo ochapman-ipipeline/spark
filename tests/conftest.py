@@ -80,6 +80,20 @@ def symlinks_required(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _reset_tool_interrupts():
+    """Clear per-thread interrupt flags left behind by earlier tests.
+
+    Flags are keyed by thread ident, which Windows (and POSIX) reuse; a stale
+    entry made later tests in the same worker see "interrupted".
+    """
+    module = sys.modules.get("tools.interrupt")
+    if module is not None:
+        with module._lock:
+            module._interrupted_threads.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_spark_home(tmp_path, monkeypatch):
     """Redirect app auth/state homes so tests never write to real user data."""
     fake_home = tmp_path / "spark_test"

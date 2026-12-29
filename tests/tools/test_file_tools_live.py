@@ -72,8 +72,21 @@ def env(tmp_path):
 
 @pytest.fixture
 def ops(env, tmp_path):
-    """ShellFileOperations wired to the real local environment."""
+    """File operations wired to the real local environment.
+
+    Production uses NativeFileOperations for local hosts on Windows (no POSIX
+    utilities); exercise the same implementation there.
+    """
+    if sys.platform == "win32":
+        from tools.file_operations import NativeFileOperations
+
+        return NativeFileOperations(env, cwd=str(tmp_path))
     return ShellFileOperations(env, cwd=str(tmp_path))
+
+
+_POSIX_SHELL_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX shell transport; Windows local hosts use PowerShell/native file ops"
+)
 
 
 @pytest.fixture
@@ -88,6 +101,7 @@ def populated_dir(tmp_path):
 
 # ── LocalEnvironment.execute() ───────────────────────────────────────────
 
+@_POSIX_SHELL_ONLY
 class TestLocalEnvironmentExecute:
     def test_echo_exact_output(self, env):
         result = env.execute("echo DETERMINISTIC_OUTPUT_12345")
@@ -148,6 +162,7 @@ class TestLocalEnvironmentExecute:
 
 # ── _has_command ─────────────────────────────────────────────────────────
 
+@_POSIX_SHELL_ONLY
 class TestHasCommand:
     def test_finds_echo(self, ops):
         assert ops._has_command("echo") is True
@@ -363,6 +378,12 @@ class TestSearch:
 # ── _expand_path ─────────────────────────────────────────────────────────
 
 class TestExpandPath:
+    """String-level expansion of the shell transport used by remote backends."""
+
+    @pytest.fixture
+    def ops(self, env, tmp_path):
+        return ShellFileOperations(env, cwd=str(tmp_path))
+
     def test_tilde_exact(self, ops):
         result = ops._expand_path("~/test.txt")
         expected = f"{Path.home()}/test.txt"
@@ -402,6 +423,7 @@ class TestExpandPath:
 
 # ── Terminal output cleanliness ──────────────────────────────────────────
 
+@_POSIX_SHELL_ONLY
 class TestTerminalOutputCleanliness:
     """Every command the agent might run must produce noise-free output."""
 
