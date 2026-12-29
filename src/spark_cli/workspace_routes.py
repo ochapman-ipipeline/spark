@@ -1921,9 +1921,21 @@ def _run_terminal_conpty(run_id: str) -> None:
                 run["updated_at"] = time.time()
             _queue_terminal_event(run_id, {"type": "state", "status": "running"})
 
+        # ConPTY can keep its output pipe open after the shell exits, so a
+        # blocking read() may never return. Poll with a timeout and stop once
+        # the shell has exited and its remaining output is drained.
+        try:
+            pty_proc.fileobj.settimeout(0.5)
+        except Exception:
+            _log.debug("Could not set ConPTY read timeout", exc_info=True)
+
         while True:
             try:
                 text = pty_proc.read(4096)
+            except TimeoutError:
+                if pty_proc.isalive():
+                    continue
+                break
             except (EOFError, OSError):
                 break
             if not text:
