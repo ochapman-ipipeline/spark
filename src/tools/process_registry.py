@@ -229,13 +229,10 @@ class ProcessRegistry:
     @staticmethod
     def _is_host_pid_alive(pid: int | None) -> bool:
         """Best-effort liveness check for host-visible PIDs."""
-        if not pid:
-            return False
-        try:
-            os.kill(pid, 0)
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
+        from core.process_liveness import pid_exists
+
+        # Never os.kill(pid, 0): on Windows it terminates the process.
+        return pid_exists(pid or 0, denied_is_alive=False)
 
     def _refresh_detached_session(self, session: ProcessSession | None) -> ProcessSession | None:
         """Update recovered host-PID sessions when the underlying process has exited."""

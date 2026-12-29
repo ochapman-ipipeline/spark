@@ -3,6 +3,7 @@ daemons whose Python parent exited without cleaning up."""
 
 import os
 import signal
+import sys
 import textwrap
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -61,6 +62,27 @@ class TestReapOrphanedBrowserSessions:
         _reap_orphaned_browser_sessions()
         assert not d.exists()
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows liveness probe")
+    def test_windows_probe_reaps_own_orphans_and_spares_others(self, fake_tmpdir):
+        from tools.browser_tool import _reap_orphaned_browser_sessions
+
+        ours = _make_socket_dir(fake_tmpdir, "h_ours1234567", pid=1111)
+        theirs = _make_socket_dir(fake_tmpdir, "h_them1234567", pid=2222)
+
+        def pid_exists(pid, denied_is_alive=True):
+            # 2222 is alive but inaccessible (another user's process).
+            return True if pid == 1111 else denied_is_alive
+
+        kills = []
+        with patch("core.process_liveness.pid_exists", side_effect=pid_exists), \
+             patch("os.kill", side_effect=lambda pid, sig: kills.append((pid, sig))):
+            _reap_orphaned_browser_sessions()
+
+        assert kills == [(1111, signal.SIGTERM)]  # never a signal-0 probe
+        assert not ours.exists()
+        assert theirs.exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX os.kill(pid, 0) probe; see Windows test below")
     def test_orphaned_alive_daemon_is_killed(self, fake_tmpdir):
         """Alive daemon not tracked by _active_sessions gets SIGTERM."""
         from tools.browser_tool import _reap_orphaned_browser_sessions
@@ -107,6 +129,7 @@ class TestReapOrphanedBrowserSessions:
         # Dir should still exist
         assert d.exists()
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX os.kill(pid, 0) probe; see Windows test below")
     def test_permission_error_on_kill_check_skips(self, fake_tmpdir):
         """If we can't check the PID (PermissionError), skip it."""
         from tools.browser_tool import _reap_orphaned_browser_sessions

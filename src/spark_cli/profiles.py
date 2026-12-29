@@ -312,8 +312,10 @@ def _check_gateway_running(profile_dir: Path) -> bool:
             return False
         data = json.loads(raw) if raw.startswith("{") else {"pid": int(raw)}
         pid = int(data["pid"])
-        os.kill(pid, 0)  # existence check
-        return True
+        from core.process_liveness import pid_exists
+
+        # Never os.kill(pid, 0): on Windows it terminates the gateway.
+        return pid_exists(pid, denied_is_alive=False)
     except (json.JSONDecodeError, KeyError, ValueError, TypeError,
             ProcessLookupError, PermissionError, OSError):
         return False
@@ -662,6 +664,9 @@ def _stop_gateway_process(profile_dir: Path) -> None:
         raw = pid_file.read_text().strip()
         data = json.loads(raw) if raw.startswith("{") else {"pid": int(raw)}
         pid = int(data["pid"])
+        if sys.platform == "win32":
+            _stop_windows_gateway_process(profile_dir, pid)
+            return
         os.kill(pid, _signal.SIGTERM)
         # Wait up to 10s for graceful shutdown
         for _ in range(20):
@@ -681,6 +686,27 @@ def _stop_gateway_process(profile_dir: Path) -> None:
         print("✓ Gateway already stopped")
     except Exception as e:
         print(f"⚠ Could not stop gateway: {e}")
+
+
+def _stop_windows_gateway_process(profile_dir: Path, pid: int) -> None:
+    """Drain via the profile's control file, then force-stop the process tree."""
+    import time as _time
+
+    from core.process_liveness import pid_exists
+    from gateway import control
+    from gateway.status import terminate_pid
+
+    if not pid_exists(pid):
+        print("✓ Gateway already stopped")
+        return
+    control.request(control.STOP, pid, home=profile_dir)
+    for _ in range(20):
+        _time.sleep(0.5)
+        if not pid_exists(pid):
+            print(f"✓ Gateway stopped (PID {pid})")
+            return
+    terminate_pid(pid, force=True)
+    print(f"✓ Gateway force-stopped (PID {pid})")
 
 
 # ---------------------------------------------------------------------------

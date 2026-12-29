@@ -748,15 +748,26 @@ def _reap_orphaned_browser_sessions():
             continue
 
         # Check if the daemon is still alive
-        try:
-            os.kill(daemon_pid, 0)  # signal 0 = existence check
-        except ProcessLookupError:
-            # Already dead, just clean up the dir
-            shutil.rmtree(socket_dir, ignore_errors=True)
-            continue
-        except PermissionError:
-            # Alive but owned by someone else — leave it alone
-            continue
+        if sys.platform == "win32":
+            from core.process_liveness import pid_exists
+
+            # os.kill(pid, 0) would terminate the daemon on Windows.
+            if not pid_exists(daemon_pid):
+                shutil.rmtree(socket_dir, ignore_errors=True)
+                continue
+            if not pid_exists(daemon_pid, denied_is_alive=False):
+                # Alive but owned by someone else — leave it alone
+                continue
+        else:
+            try:
+                os.kill(daemon_pid, 0)  # signal 0 = existence check
+            except ProcessLookupError:
+                # Already dead, just clean up the dir
+                shutil.rmtree(socket_dir, ignore_errors=True)
+                continue
+            except PermissionError:
+                # Alive but owned by someone else — leave it alone
+                continue
 
         # Daemon is alive and not tracked — orphan. Kill it.
         try:

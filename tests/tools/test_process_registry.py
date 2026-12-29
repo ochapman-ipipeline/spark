@@ -168,8 +168,11 @@ class TestStdinHelpers:
         assert result["status"] == "ok"
 
     def test_close_stdin_allows_eof_driven_process_to_finish(self, registry, tmp_path):
+        script = '-c "import sys; print(sys.stdin.read().strip())"'
+        # Windows: python3 may be the Store alias stub; PowerShell needs & for a quoted exe.
+        command = f"& '{sys.executable}' {script}" if sys.platform == "win32" else f"python3 {script}"
         session = registry.spawn_local(
-            'python3 -c "import sys; print(sys.stdin.read().strip())"',
+            command,
             cwd=str(tmp_path),
             use_pty=False,
         )
@@ -598,6 +601,7 @@ class TestKillProcess:
         result = registry.kill_process(s.id)
         assert result["status"] == "already_exited"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="asserts POSIX signal calls; Windows uses taskkill")
     def test_kill_detached_session_uses_host_pid(self, registry):
         s = _make_session(sid="proc_detached", command="sleep 999")
         s.pid = 424242
@@ -618,6 +622,18 @@ class TestKillProcess:
             assert (424242, signal.SIGTERM) in calls
         finally:
             registry._running.pop(s.id, None)
+
+    def test_host_pid_liveness_check_does_not_terminate_the_process(self, registry):
+        # os.kill(pid, 0) is TerminateProcess on Windows; the probe must be read-only.
+        child = _spawn_python_sleep(30)
+        try:
+            assert registry._is_host_pid_alive(child.pid) is True
+            time.sleep(0.2)
+            assert child.poll() is None
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+        assert registry._is_host_pid_alive(child.pid) is False
 
 
 # =========================================================================

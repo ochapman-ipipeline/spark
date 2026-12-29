@@ -24,15 +24,18 @@ _ACTIONS = frozenset({STOP, RESTART})
 _CONTROL_FILE = "gateway.control.json"
 
 
-def control_path() -> Path:
-    return get_spark_home() / _CONTROL_FILE
+def control_path(home: Path | None = None) -> Path:
+    return (home or get_spark_home()) / _CONTROL_FILE
 
 
-def request(action: str, pid: int) -> None:
-    """Ask the gateway process *pid* to stop or restart gracefully."""
+def request(action: str, pid: int, home: Path | None = None) -> None:
+    """Ask the gateway process *pid* to stop or restart gracefully.
+
+    *home* targets another profile's gateway (defaults to the active one).
+    """
     if action not in _ACTIONS:
         raise ValueError(f"Unknown gateway control action: {action}")
-    path = control_path()
+    path = control_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"action": action, "pid": int(pid), "requested_at": time.time()}), encoding="utf-8")
