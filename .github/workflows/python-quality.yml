@@ -136,3 +136,68 @@ jobs:
           python -m pytest tests/tools/test_subagent_worktree.py
           tests/core/test_kanban_worker_ownership.py
           -m "slow and not integration and not network" -q -n 0
+
+  native-windows:
+    # Native Windows runtime contracts: PowerShell terminal backend, UTF-8
+    # relaunch, Task Scheduler gateway service and control channel, loopback
+    # execute_code RPC, ConPTY workspace terminal and Windows path handling.
+    needs: ruff-ratchet
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      OPENAI_API_KEY: sk-test-not-a-real-key
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install Spark with dev, web and pty extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,web,pty]"
+
+      - name: Verify generated built-in tool schemas
+        run: python scripts/generate_tool_manifest.py --check
+
+      - name: Windows runtime contracts
+        run: >-
+          python -m pytest
+          tests/tools/test_local_environment_windows.py
+          tests/tools/test_env_passthrough.py
+          tests/tools/test_local_env_blocklist.py
+          tests/tools/test_code_execution.py
+          tests/tools/test_terminal_tool.py
+          tests/tools/test_lazy_manifest.py
+          tests/tools/test_mcp_tool.py
+          tests/spark_cli/test_launcher.py
+          tests/spark_cli/test_launcher_utf8.py
+          tests/gateway/test_windows_service.py
+          tests/gateway/test_status.py
+          tests/gateway/test_approval_button_authorization.py
+          tests/gateway/test_approval_button_ids.py
+          tests/gateway/test_approval_ownership.py
+          tests/gateway/test_async_delegation_delivery.py
+          tests/gateway/test_feishu.py
+          tests/spark_cli/test_workspace_git.py
+          tests/spark_cli/test_subagent_navigation.py
+          tests/spark_cli/test_mcp_readiness.py
+          tests/spark_cli/test_profiles.py
+          tests/spark_cli/test_cmd_update.py
+          tests/tools/test_file_tools_live.py
+          tests/tools/test_native_file_operations.py
+          tests/tools/test_file_write_safety.py
+          tests/tools/test_process_registry.py
+          tests/tools/test_browser_orphan_reaper.py
+          tests/cli/test_cli_file_drop.py
+          tests/cli/test_quick_commands.py
+          tests/cli/test_worktree_security.py
+          "tests/spark_cli/test_update_gateway_restart.py::TestFindGatewayPidsExclude"
+          -m "not integration and not network" -q --timeout=120 -n 4
+
+      - name: Interactive ConPTY workspace terminal
+        run: >-
+          python -m pytest tests/spark_cli/test_web_server.py -k workspace_terminal
+          -m "not integration and not network" -q --timeout=120 -n 0
