@@ -504,9 +504,10 @@ from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 
 
 # Tool description for LLM
-def _terminal_tool_description() -> str:
+def _terminal_tool_description(native_windows: bool | None = None) -> str:
     """Build backend-aware guidance without mutating an active conversation."""
-    native_windows = platform.system() == "Windows" and os.getenv("TERMINAL_ENV", "local").lower() == "local"
+    if native_windows is None:
+        native_windows = platform.system() == "Windows" and os.getenv("TERMINAL_ENV", "local").lower() == "local"
     if native_windows:
         shell_guidance = (
             "Native Windows local execution uses PowerShell (pwsh, with Windows PowerShell 5.1 fallback). "
@@ -537,7 +538,9 @@ Do NOT use vim/nano/interactive tools without pty=true — they hang without a p
 """
 
 
-TERMINAL_TOOL_DESCRIPTION = _terminal_tool_description()
+# The registered schema (and the generated manifest) must be identical on every
+# platform; model_tools tailors the shell guidance per host at runtime.
+TERMINAL_TOOL_DESCRIPTION = _terminal_tool_description(native_windows=False)
 
 # Global state for environment lifecycle management
 _active_environments: dict[str, Any] = {}
