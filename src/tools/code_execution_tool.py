@@ -7,11 +7,13 @@ collapsing multi-step tool chains into a single inference turn.
 
 Architecture (two transports):
 
-  **Local backend (UDS):**
-  1. Parent generates a `spark_tools.py` stub module with UDS RPC functions
-  2. Parent opens a Unix domain socket and starts an RPC listener thread
+  **Local backend (UDS / loopback TCP):**
+  1. Parent generates a `spark_tools.py` stub module with socket RPC functions
+  2. Parent opens a Unix domain socket (POSIX) or a 127.0.0.1 TCP socket on an
+     ephemeral port (Windows) and starts an RPC listener thread
   3. Parent spawns a child process that runs the LLM's script
-  4. Tool calls travel over the UDS back to the parent for dispatch
+  4. Tool calls travel over the socket back to the parent for dispatch; on
+     Windows the child must first present a per-run random token
 
   **Remote backends (file-based RPC):**
   1. Parent generates `spark_tools.py` with file-based RPC stubs
@@ -24,15 +26,17 @@ Architecture (two transports):
 In both cases, only the script's stdout is returned to the LLM; intermediate
 tool results never enter the context window.
 
-Platform: Linux / macOS only (Unix domain sockets for local). Disabled on Windows.
+Platform: Linux, macOS and native Windows.
 Remote execution additionally requires Python 3 in the terminal backend.
 """
 
 import base64
+import hmac
 import json
 import logging
 import os
 import platform
+import secrets
 import shlex
 import shutil
 import signal
@@ -48,10 +52,11 @@ from typing import Any
 
 _IS_WINDOWS = platform.system() == "Windows"
 
-# Availability gate: UDS requires a POSIX OS
+# Availability gate: the local sandbox talks to the parent over a Unix domain
+# socket on POSIX and an authenticated loopback TCP socket on Windows.
 logger = logging.getLogger(__name__)
 
-SANDBOX_AVAILABLE = sys.platform != "win32"
+SANDBOX_AVAILABLE = True
 
 # The 7 tools allowed inside the sandbox. The intersection of this list
 # and the session's enabled tools determines which stubs are generated.
@@ -107,7 +112,7 @@ def _resolve_sandbox_python() -> str:
 
 
 def check_sandbox_requirements() -> bool:
-    """Code execution sandbox requires a POSIX OS for Unix domain sockets."""
+    """The local sandbox needs an RPC transport (UDS, or loopback TCP on Windows)."""
     return SANDBOX_AVAILABLE
 
 
@@ -252,8 +257,14 @@ _sock = None
 def _connect():
     global _sock
     if _sock is None:
-        _sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        _sock.connect(os.environ["SPARK_RPC_SOCKET"])
+        port = os.environ.get("SPARK_RPC_PORT")
+        if port:
+            # Windows: loopback TCP, authenticated by a per-run token.
+            _sock = socket.create_connection(("127.0.0.1", int(port)))
+            _sock.sendall((os.environ["SPARK_RPC_TOKEN"] + "\\n").encode())
+        else:
+            _sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            _sock.connect(os.environ["SPARK_RPC_SOCKET"])
         _sock.settimeout(300)
     return _sock
 
@@ -342,6 +353,34 @@ def _call(tool_name, args):
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify_on_complete", "watch_patterns"}
 
 
+def _accept_rpc_client(server_sock: socket.socket, auth_token: str | None) -> tuple[socket.socket, bytes]:
+    """Accept the sandbox child, returning its connection and unread bytes.
+
+    With *auth_token* (loopback TCP on Windows) the first line must be the
+    token; other local connections are rejected and accepting continues until
+    the listener times out.
+    """
+    while True:
+        conn, _ = server_sock.accept()
+        if auth_token is None:
+            return conn, b""
+        pending = b""
+        try:
+            conn.settimeout(5)
+            while b"\n" not in pending and len(pending) < 1024:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                pending += chunk
+        except OSError:
+            pending = b""
+        token, _sep, rest = pending.partition(b"\n")
+        if hmac.compare_digest(token.strip(), auth_token.encode()):
+            return conn, rest
+        logger.warning("Rejected unauthenticated execute_code RPC connection")
+        conn.close()
+
+
 def _rpc_server_loop(
     server_sock: socket.socket,
     task_id: str,
@@ -349,6 +388,7 @@ def _rpc_server_loop(
     tool_call_counter: list,   # mutable [int] so the thread can increment
     max_tool_calls: int,
     allowed_tools: frozenset,
+    auth_token: str | None = None,
 ):
     """
     Accept one client connection and dispatch tool-call requests until
@@ -359,18 +399,18 @@ def _rpc_server_loop(
     conn = None
     try:
         server_sock.settimeout(5)
-        conn, _ = server_sock.accept()
+        conn, buf = _accept_rpc_client(server_sock, auth_token)
         conn.settimeout(300)
 
-        buf = b""
         while True:
-            try:
-                chunk = conn.recv(65536)
-            except TimeoutError:
-                break
-            if not chunk:
-                break
-            buf += chunk
+            if b"\n" not in buf:
+                try:
+                    chunk = conn.recv(65536)
+                except TimeoutError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
 
             # Process all complete newline-delimited messages in the buffer
             while b"\n" in buf:
@@ -954,7 +994,7 @@ def execute_code(
     """
     if not SANDBOX_AVAILABLE:
         return json.dumps({
-            "error": "execute_code is not available on Windows. Use normal tool calls instead."
+            "error": "execute_code is not available on this platform. Use normal tool calls instead."
         })
 
     if not code or not code.strip():
@@ -988,8 +1028,11 @@ def execute_code(
     # Use /tmp on macOS to avoid the long /var/folders/... path that pushes
     # Unix domain socket paths past the 104-byte macOS AF_UNIX limit.
     # On Linux, tempfile.gettempdir() already returns /tmp.
-    _sock_tmpdir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
-    sock_path = os.path.join(_sock_tmpdir, f"spark_rpc_{uuid.uuid4().hex}.sock")
+    sock_path = None
+    if not _IS_WINDOWS:
+        _sock_tmpdir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
+        sock_path = os.path.join(_sock_tmpdir, f"spark_rpc_{uuid.uuid4().hex}.sock")
+    rpc_token = secrets.token_hex(32) if _IS_WINDOWS else None
 
     tool_call_log: list = []
     tool_call_counter = [0]  # mutable so the RPC thread can increment
@@ -1001,16 +1044,20 @@ def execute_code(
         # sandbox_tools is already the correct set (intersection with session
         # tools, or SANDBOX_ALLOWED_TOOLS as fallback — see lines above).
         tools_src = generate_spark_tools_module(list(sandbox_tools))
-        with open(os.path.join(tmpdir, "spark_tools.py"), "w") as f:
+        with open(os.path.join(tmpdir, "spark_tools.py"), "w", encoding="utf-8") as f:
             f.write(tools_src)
 
-        # Write the user's script
-        with open(os.path.join(tmpdir, "script.py"), "w") as f:
+        # Write the user's script (Python source is UTF-8 by default)
+        with open(os.path.join(tmpdir, "script.py"), "w", encoding="utf-8") as f:
             f.write(code)
 
-        # --- Start UDS server ---
-        server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server_sock.bind(sock_path)
+        # --- Start RPC server: UDS on POSIX, token-authenticated loopback TCP on Windows ---
+        if _IS_WINDOWS:
+            server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server_sock.bind(("127.0.0.1", 0))
+        else:
+            server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server_sock.bind(sock_path)
         server_sock.listen(1)
 
         rpc_thread = threading.Thread(
@@ -1018,7 +1065,7 @@ def execute_code(
             args=(
                 _rpc_server_loop,
                 server_sock, task_id, tool_call_log,
-                tool_call_counter, max_tool_calls, sandbox_tools,
+                tool_call_counter, max_tool_calls, sandbox_tools, rpc_token,
             ),
             daemon=True,
         )
@@ -1031,7 +1078,13 @@ def execute_code(
         # env_passthrough. The child accesses tools via RPC, not direct API.
         from tools.env_passthrough import build_tool_subprocess_env
         child_env = build_tool_subprocess_env()
-        child_env["SPARK_RPC_SOCKET"] = sock_path
+        if _IS_WINDOWS:
+            child_env["SPARK_RPC_PORT"] = str(server_sock.getsockname()[1])
+            child_env["SPARK_RPC_TOKEN"] = rpc_token
+            # Piped stdout would otherwise use the ANSI code page.
+            child_env["PYTHONUTF8"] = "1"
+        else:
+            child_env["SPARK_RPC_SOCKET"] = sock_path
         child_env["PYTHONDONTWRITEBYTECODE"] = "1"
         # Ensure the spark-agent root is importable in the sandbox so
         # repo-root modules are available to child scripts.
@@ -1059,6 +1112,7 @@ def execute_code(
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             preexec_fn=None if _IS_WINDOWS else os.setsid,
+            creationflags=(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if _IS_WINDOWS else 0),
         )
 
         # --- Poll loop: watch for exit, timeout, and interrupt ---
@@ -1155,6 +1209,10 @@ def execute_code(
         stdout_head = b"".join(stdout_head_chunks).decode("utf-8", errors="replace")
         stdout_tail = b"".join(stdout_tail_chunks).decode("utf-8", errors="replace")
         stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        if _IS_WINDOWS:
+            stdout_head = stdout_head.replace("\r\n", "\n")
+            stdout_tail = stdout_tail.replace("\r\n", "\n")
+            stderr_text = stderr_text.replace("\r\n", "\n")
 
         # Assemble stdout with head+tail truncation
         total_stdout = stdout_total_bytes[0]
@@ -1237,20 +1295,32 @@ def execute_code(
                 logger.debug("Server socket close error: %s", e)
         import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
-        try:
-            os.unlink(sock_path)
-        except OSError:
-            # already cleaned up or never created
-            logger.debug("Ignored exception in execute_code", exc_info=True)
+        if sock_path:
+            try:
+                os.unlink(sock_path)
+            except OSError:
+                # already cleaned up or never created
+                logger.debug("Ignored exception in execute_code", exc_info=True)
 
 
 def _kill_process_group(proc, escalate: bool = False):
     """Kill the child and its entire process group."""
+    if _IS_WINDOWS:
+        # TerminateProcess leaves grandchildren running; taskkill /T does not.
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        except OSError:
+            logger.debug("taskkill failed", exc_info=True)
+        try:
+            proc.kill()
+        except OSError:
+            logger.debug("Could not kill process", exc_info=True)
+        return
     try:
-        if _IS_WINDOWS:
-            proc.terminate()
-        else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (ProcessLookupError, PermissionError) as e:
         logger.debug("Could not kill process group: %s", e, exc_info=True)
         try:
@@ -1264,10 +1334,7 @@ def _kill_process_group(proc, escalate: bool = False):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             try:
-                if _IS_WINDOWS:
-                    proc.kill()
-                else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except (ProcessLookupError, PermissionError) as e:
                 logger.debug("Could not kill process group with SIGKILL: %s", e, exc_info=True)
                 try:

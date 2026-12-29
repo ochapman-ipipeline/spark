@@ -70,9 +70,8 @@ def _mock_handle_function_call(function_name, function_args, task_id=None, user_
 
 
 class TestSandboxRequirements(unittest.TestCase):
-    def test_available_on_posix(self):
-        if sys.platform != "win32":
-            self.assertTrue(check_sandbox_requirements())
+    def test_available_on_all_platforms(self):
+        self.assertTrue(check_sandbox_requirements())
 
     def test_schema_is_valid(self):
         self.assertEqual(EXECUTE_CODE_SCHEMA["name"], "execute_code")
@@ -138,6 +137,45 @@ class TestSparkToolsGeneration(unittest.TestCase):
         self.assertNotIn('os.environ.get("SPARK_RPC_DIR", "/tmp/spark_rpc")', src)
 
 
+class TestLoopbackRpcAuthentication(unittest.TestCase):
+    """Windows uses loopback TCP; only the token holder may drive tools."""
+
+    def test_rejects_unauthenticated_client_and_serves_token_holder(self):
+        import socket
+        import threading
+
+        from tools.code_execution_tool import _rpc_server_loop
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(2)
+        port = server.getsockname()[1]
+        log, counter = [], [0]
+        thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server, "task", log, counter, 5, frozenset({"terminal"}), "secret-token"),
+            daemon=True,
+        )
+        with patch("core.model_tools.handle_function_call", return_value='{"ok": true}'):
+            thread.start()
+            rogue = socket.create_connection(("127.0.0.1", port))
+            rogue.sendall(b"wrong-token\n" + json.dumps({"tool": "terminal", "args": {}}).encode() + b"\n")
+            self.assertEqual(rogue.recv(1024), b"")  # closed without a response
+            rogue.close()
+
+            client = socket.create_connection(("127.0.0.1", port))
+            client.settimeout(10)
+            # Token and first request in a single write must not deadlock.
+            client.sendall(b"secret-token\n" + json.dumps({"tool": "terminal", "args": {"command": "x"}}).encode() + b"\n")
+            reply = client.recv(1024)
+            client.close()
+            thread.join(timeout=10)
+        server.close()
+
+        self.assertEqual(json.loads(reply), {"ok": True})
+        self.assertEqual(counter[0], 1)
+
+
 class TestExecuteCodeRemoteTempDir(unittest.TestCase):
     def test_execute_remote_uses_backend_temp_dir_for_sandbox(self):
         class FakeEnv:
@@ -174,7 +212,6 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
         self.assertNotIn("mkdir -p /tmp/spark_exec_", mkdir_cmd)
 
 
-@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestExecuteCode(unittest.TestCase):
     """Integration tests using the mock dispatcher."""
 
@@ -613,7 +650,6 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
 # Environment variable filtering (security critical)
 # ---------------------------------------------------------------------------
 
-@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestEnvVarFiltering(unittest.TestCase):
     """Verify that execute_code filters environment variables correctly.
 
@@ -711,11 +747,15 @@ class TestEnvVarFiltering(unittest.TestCase):
 
     def test_home_included(self):
         child_env = self._get_child_env()
-        self.assertIn("HOME", child_env)
+        self.assertIn("USERPROFILE" if sys.platform == "win32" else "HOME", child_env)
 
     def test_spark_rpc_socket_injected(self):
         child_env = self._get_child_env()
-        self.assertIn("SPARK_RPC_SOCKET", child_env)
+        if sys.platform == "win32":
+            self.assertIn("SPARK_RPC_PORT", child_env)
+            self.assertIn("SPARK_RPC_TOKEN", child_env)
+        else:
+            self.assertIn("SPARK_RPC_SOCKET", child_env)
 
     def test_pythondontwritebytecode_set(self):
         child_env = self._get_child_env()
@@ -793,7 +833,6 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
              patch("tools.code_execution_tool.shutil.which", side_effect=lambda name: "/opt/homebrew/bin/python3" if name == "python3" else None):
             self.assertEqual(_resolve_sandbox_python(), "/opt/homebrew/bin/python3")
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
     def test_none_enabled_tools_uses_all(self):
         """When enabled_tools is None, all sandbox tools should be available."""
         code = (
@@ -807,7 +846,6 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("all imports ok", result["output"])
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
     def test_empty_enabled_tools_uses_all(self):
         """When enabled_tools is [] (empty), all sandbox tools should be available."""
         code = (
@@ -821,7 +859,6 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertIn("imports ok", result["output"])
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
     def test_nonoverlapping_tools_fallback(self):
         """When enabled_tools has no overlap with SANDBOX_ALLOWED_TOOLS,
         should fall back to all allowed tools."""
@@ -863,7 +900,6 @@ class TestLoadConfig(unittest.TestCase):
 # Interrupt event
 # ---------------------------------------------------------------------------
 
-@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""
