@@ -408,6 +408,9 @@ def test_stash_local_changes_if_needed_raises_when_stash_ref_missing(monkeypatch
 def _setup_update_mocks(monkeypatch, tmp_path):
     """Common setup for cmd_update tests."""
     (tmp_path / ".git").mkdir()
+    # The fakes below match exact git argv; Windows prefixes git with
+    # `-c windows.appendAtomically=false`, so model the POSIX invocation.
+    monkeypatch.setattr(spark_main.sys, "platform", "linux")
     monkeypatch.setattr(spark_main, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(spark_main, "_stash_local_changes_if_needed", lambda *a, **kw: None)
     monkeypatch.setattr(spark_main, "_restore_stashed_changes", lambda *a, **kw: True)

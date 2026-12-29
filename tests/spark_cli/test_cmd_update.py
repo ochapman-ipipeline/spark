@@ -1,6 +1,8 @@
 """Tests for cmd_update — branch fallback when remote branch doesn't exist."""
 
 import subprocess
+import sys
+import zipfile
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -8,6 +10,36 @@ from unittest.mock import patch
 import pytest
 
 from spark_cli.main import cmd_update, PROJECT_ROOT
+
+
+def test_zip_update_writes_to_repository_root_not_src(tmp_path, monkeypatch):
+    """The archive mirrors the repo root; src/ layout installs must not get src/src."""
+    import spark_cli.main as main_mod
+
+    install = tmp_path / "spark-agent"
+    (install / "src").mkdir(parents=True)
+    (install / "pyproject.toml").write_text("old\n")
+    archive = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("spark-agent-main/pyproject.toml", "new\n")
+        zf.writestr("spark-agent-main/src/core/new_module.py", "x = 1\n")
+
+    monkeypatch.setattr(main_mod, "PROJECT_ROOT", install / "src")
+    monkeypatch.setattr("urllib.request.urlretrieve", lambda url, dest: Path(dest).write_bytes(archive.read_bytes()))
+
+    class _StopAfterCopy(Exception):
+        pass
+
+    def _stop(root):
+        raise _StopAfterCopy  # skip dependency reinstall / web build / skill sync
+
+    monkeypatch.setattr(main_mod, "_clear_bytecode_cache", _stop)
+    with pytest.raises(_StopAfterCopy):
+        main_mod._update_via_zip(SimpleNamespace())
+
+    assert (install / "pyproject.toml").read_text() == "new\n"
+    assert (install / "src" / "core" / "new_module.py").exists()
+    assert not (install / "src" / "src").exists()
 
 
 @pytest.fixture(autouse=True)
@@ -159,6 +191,7 @@ class TestCmdUpdateBranchFallback:
             captured = capsys.readouterr()
             assert "Non-interactive session" in captured.out
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX installer migration path; Windows uses the ZIP update")
     @patch("shutil.which", return_value=None)
     @patch("subprocess.run")
     @patch("builtins.input", return_value="y")
@@ -169,7 +202,7 @@ class TestCmdUpdateBranchFallback:
         fake_home = PROJECT_ROOT / "tests" / ".tmp-spark-home"
 
         def exists_side_effect(path_self):
-            if path_self == (PROJECT_ROOT / ".git"):
+            if path_self in (PROJECT_ROOT / ".git", PROJECT_ROOT.parent / ".git"):
                 return False
             if path_self == fake_home:
                 return True

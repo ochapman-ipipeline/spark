@@ -3566,14 +3566,17 @@ def _update_via_zip(args):
                     extracted = candidate
                     break
 
-        # Copy updated files over existing installation, preserving venv/node_modules/.git
+        # Copy updated files over existing installation, preserving venv/node_modules/.git.
+        # The archive mirrors the repository root, which is PROJECT_ROOT's parent
+        # in the src/ layout; copying into src/ would leave the code unchanged.
+        install_root = PROJECT_ROOT.parent if (PROJECT_ROOT.parent / "pyproject.toml").exists() else PROJECT_ROOT
         preserve = {"venv", ".venv", "node_modules", ".git", ".env"}
         update_count = 0
         for item in os.listdir(extracted):
             if item in preserve:
                 continue
             src = os.path.join(extracted, item)
-            dst = os.path.join(str(PROJECT_ROOT), item)
+            dst = os.path.join(str(install_root), item)
             if os.path.isdir(src):
                 if os.path.exists(dst):
                     shutil.rmtree(dst)
@@ -4717,7 +4720,11 @@ def cmd_update(args):
     # Try git-based update first, fall back to ZIP download on Windows
     # when git file I/O is broken (antivirus, NTFS filter drivers, etc.)
     use_zip_update = False
-    git_dir = PROJECT_ROOT / ".git"
+    # PROJECT_ROOT is src/; a source checkout keeps .git one level up.
+    git_dir = next(
+        (root / ".git" for root in (PROJECT_ROOT, PROJECT_ROOT.parent) if (root / ".git").exists()),
+        PROJECT_ROOT / ".git",
+    )
 
     if not git_dir.exists():
         if sys.platform == "win32":
