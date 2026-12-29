@@ -2351,7 +2351,8 @@ def setup_gateway(config: dict):
         service_installed = _is_service_installed()
         service_running = _is_service_running()
         supports_systemd = supports_systemd_services()
-        supports_service_manager = supports_systemd or _is_macos
+        _is_windows = _platform.system() == "Windows"
+        supports_service_manager = supports_systemd or _is_macos or _is_windows
 
         print()
         if supports_systemd and has_conflicting_systemd_units():
@@ -2365,6 +2366,9 @@ def setup_gateway(config: dict):
                         systemd_restart()
                     elif _is_macos:
                         launchd_restart()
+                    elif _is_windows:
+                        from spark_cli.gateway_windows import windows_restart
+                        windows_restart()
                 except Exception as e:
                     print_error(f"  Restart failed: {e}")
         elif service_installed:
@@ -2374,12 +2378,16 @@ def setup_gateway(config: dict):
                         systemd_start()
                     elif _is_macos:
                         launchd_start()
+                    elif _is_windows:
+                        from spark_cli.gateway_windows import windows_start
+                        windows_start()
                 except Exception as e:
                     print_error(f"  Start failed: {e}")
         elif supports_service_manager:
-            svc_name = "systemd" if supports_systemd else "launchd"
+            svc_name = "systemd" if supports_systemd else "launchd" if _is_macos else "Task Scheduler"
+            start_note = "starts when you sign in" if _is_windows else "starts on boot"
             if prompt_yes_no(
-                f"  Install the gateway as a {svc_name} service? (runs in background, starts on boot)",
+                f"  Install the gateway as a {svc_name} service? (runs in background, {start_note})",
                 True,
             ):
                 try:
@@ -2387,6 +2395,10 @@ def setup_gateway(config: dict):
                     did_install = False
                     if supports_systemd:
                         installed_scope, did_install = install_linux_gateway_from_setup(force=False)
+                    elif _is_windows:
+                        from spark_cli.gateway_windows import windows_install
+                        windows_install(force=False)
+                        did_install = True
                     else:
                         launchd_install(force=False)
                         did_install = True
@@ -2397,6 +2409,9 @@ def setup_gateway(config: dict):
                                 systemd_start(system=installed_scope == "system")
                             elif _is_macos:
                                 launchd_start()
+                            elif _is_windows:
+                                from spark_cli.gateway_windows import windows_start
+                                windows_start()
                         except Exception as e:
                             print_error(f"  Start failed: {e}")
                 except Exception as e:

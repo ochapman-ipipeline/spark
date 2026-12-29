@@ -9392,6 +9392,40 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
     logger.info("Cron ticker stopped")
 
 
+def _install_windows_console_stop_handlers(loop, shutdown_handler) -> None:
+    """Drain on Ctrl+C/Ctrl+Break where the event loop has no signal support."""
+
+    def _handler(_signum, _frame):
+        loop.call_soon_threadsafe(shutdown_handler)
+
+    for name in ("SIGINT", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            signal.signal(sig, _handler)
+
+
+async def _watch_windows_control_requests(shutdown_handler, restart_handler, interval: float = 1.0) -> None:
+    """Apply stop/restart requests written by the CLI (see gateway.control)."""
+    from gateway import control
+
+    pid = os.getpid()
+    while True:
+        try:
+            action = control.take(pid)
+        except Exception:
+            logger.debug("Gateway control poll failed", exc_info=True)
+            action = None
+        if action == control.STOP:
+            logger.info("Stop requested via control file")
+            shutdown_handler()
+            return
+        if action == control.RESTART:
+            logger.info("Restart requested via control file")
+            restart_handler()
+            return
+        await asyncio.sleep(interval)
+
+
 async def start_gateway(
     config: GatewayConfig | None = None,
     replace: bool = False,
@@ -9538,6 +9572,8 @@ async def start_gateway(
                 loop.add_signal_handler(sig, shutdown_signal_handler)
             except NotImplementedError:
                 logger.debug("Ignoring error in start_gateway()", exc_info=True)
+                if sys.platform == "win32":
+                    _install_windows_console_stop_handlers(loop, shutdown_signal_handler)
         if hasattr(signal, "SIGUSR1"):
             try:
                 loop.add_signal_handler(signal.SIGUSR1, restart_signal_handler)
@@ -9574,8 +9610,16 @@ async def start_gateway(
     )
     cron_thread.start()
 
+    control_task = None
+    if sys.platform == "win32":
+        control_task = asyncio.create_task(
+            _watch_windows_control_requests(shutdown_signal_handler, restart_signal_handler)
+        )
+
     # Wait for shutdown
     await runner.wait_for_shutdown()
+    if control_task is not None:
+        control_task.cancel()
 
     if runner.should_exit_with_failure:
         if runner.exit_reason:

@@ -5316,6 +5316,24 @@ def cmd_update(args):
                 except (FileNotFoundError, subprocess.TimeoutExpired, ImportError):
                     logger.debug("Ignoring error in cmd_update()", exc_info=True)
 
+            # --- Task Scheduler service (Windows) ---
+            if sys.platform == "win32":
+                try:
+                    from spark_cli.gateway_windows import (
+                        get_task_name,
+                        windows_restart,
+                    )
+                    from spark_cli.gateway_windows import service_pids as _windows_service_pids
+
+                    if _windows_service_pids():
+                        windows_restart()
+                        restarted_services.append(get_task_name())
+                except subprocess.CalledProcessError as e:
+                    stderr = (getattr(e, "stderr", "") or "").strip()
+                    print(f"  ⚠ Gateway restart failed: {stderr}")
+                except (FileNotFoundError, subprocess.TimeoutExpired, ImportError):
+                    logger.debug("Ignoring error in cmd_update()", exc_info=True)
+
             # --- Manual (non-service) gateways ---
             # Kill any remaining gateway processes not managed by a service,
             # then immediately restart them in the background so the user

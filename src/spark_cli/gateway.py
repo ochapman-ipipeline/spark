@@ -107,6 +107,12 @@ def _get_service_pids() -> set:
         except (FileNotFoundError, subprocess.TimeoutExpired):
             logger.debug("Ignoring error in _get_service_pids()", exc_info=True)
 
+    # --- Task Scheduler supervisor (Windows) ---
+    if is_windows():
+        from spark_cli.gateway_windows import service_pids
+
+        pids.update(service_pids())
+
     return pids
 
 
@@ -308,6 +314,21 @@ def stop_profile_gateway() -> bool:
     pid = get_running_pid()
     if pid is None:
         return False
+
+    if is_windows():
+        # os.kill() is TerminateProcess on Windows: ask for a graceful drain
+        # first, and never probe liveness with signal 0 (it also kills).
+        from gateway import control
+        from gateway.status import terminate_pid
+        from spark_cli.gateway_windows import request_graceful_exit
+
+        if not request_graceful_exit(pid, control.STOP, timeout=max(10.0, _get_restart_drain_timeout())):
+            try:
+                terminate_pid(pid, force=True)
+            except (ProcessLookupError, PermissionError, OSError):
+                logger.debug("Ignored exception in stop_profile_gateway", exc_info=True)
+        remove_pid_file()
+        return True
 
     try:
         os.kill(pid, signal.SIGTERM)
@@ -2177,6 +2198,10 @@ def _is_service_installed() -> bool:
         return get_systemd_unit_path(system=False).exists() or get_systemd_unit_path(system=True).exists()
     elif is_macos():
         return get_launchd_plist_path().exists()
+    elif is_windows():
+        from spark_cli.gateway_windows import task_installed
+
+        return task_installed()
     return False
 
 
@@ -2218,6 +2243,11 @@ def _is_service_running() -> bool:
             return result.returncode == 0
         except subprocess.TimeoutExpired:
             return False
+    elif is_windows():
+        from spark_cli.gateway_windows import service_pids
+
+        if service_pids():
+            return True
     # Check for manual processes
     return len(find_gateway_pids()) > 0
 
@@ -2668,6 +2698,9 @@ def gateway_setup():
                     systemd_start()
                 elif is_macos():
                     launchd_start()
+                elif is_windows():
+                    from spark_cli.gateway_windows import windows_start
+                    windows_start()
             except subprocess.CalledProcessError as e:
                 print_error(f"  Failed to start: {e}")
     else:
@@ -2723,6 +2756,9 @@ def gateway_setup():
                         systemd_restart()
                     elif is_macos():
                         launchd_restart()
+                    elif is_windows() and _is_service_installed():
+                        from spark_cli.gateway_windows import windows_restart
+                        windows_restart()
                     else:
                         stop_profile_gateway()
                         print_info("Start manually: spark gateway")
@@ -2735,19 +2771,31 @@ def gateway_setup():
                         systemd_start()
                     elif is_macos():
                         launchd_start()
+                    elif is_windows():
+                        from spark_cli.gateway_windows import windows_start
+                        windows_start()
                 except subprocess.CalledProcessError as e:
                     print_error(f"  Start failed: {e}")
         else:
             print()
-            if supports_systemd_services() or is_macos():
-                platform_name = "systemd" if supports_systemd_services() else "launchd"
+            if supports_systemd_services() or is_macos() or is_windows():
+                platform_name = (
+                    "systemd" if supports_systemd_services()
+                    else "launchd" if is_macos()
+                    else "Task Scheduler"
+                )
                 wsl_note = " (note: services may not survive WSL restarts)" if is_wsl() else ""
-                if prompt_yes_no(f"  Install the gateway as a {platform_name} service?{wsl_note} (runs in background, starts on boot)", True):
+                start_note = "starts when you sign in" if is_windows() else "starts on boot"
+                if prompt_yes_no(f"  Install the gateway as a {platform_name} service?{wsl_note} (runs in background, {start_note})", True):
                     try:
                         installed_scope = None
                         did_install = False
                         if supports_systemd_services():
                             installed_scope, did_install = install_linux_gateway_from_setup(force=False)
+                        elif is_windows():
+                            from spark_cli.gateway_windows import windows_install
+                            windows_install(force=False)
+                            did_install = True
                         else:
                             launchd_install(force=False)
                             did_install = True
@@ -2756,6 +2804,9 @@ def gateway_setup():
                             try:
                                 if supports_systemd_services():
                                     systemd_start(system=installed_scope == "system")
+                                elif is_windows():
+                                    from spark_cli.gateway_windows import windows_start
+                                    windows_start()
                                 else:
                                     launchd_start()
                             except subprocess.CalledProcessError as e:
@@ -2830,6 +2881,9 @@ def gateway_command(args):
             systemd_install(force=force, system=system, run_as_user=run_as_user)
         elif is_macos():
             launchd_install(force)
+        elif is_windows():
+            from spark_cli.gateway_windows import windows_install
+            windows_install(force)
         elif is_wsl():
             print("WSL detected but systemd is not running.")
             print("Either enable systemd (add systemd=true to /etc/wsl.conf and restart WSL)")
@@ -2866,6 +2920,9 @@ def gateway_command(args):
             systemd_uninstall(system=system)
         elif is_macos():
             launchd_uninstall()
+        elif is_windows():
+            from spark_cli.gateway_windows import windows_uninstall
+            windows_uninstall()
         elif is_container():
             print("Service uninstall is not applicable inside a Docker container.")
             print("To stop the gateway, stop or remove the container:")
@@ -2887,6 +2944,9 @@ def gateway_command(args):
             systemd_start(system=system)
         elif is_macos():
             launchd_start()
+        elif is_windows():
+            from spark_cli.gateway_windows import windows_start
+            windows_start()
         elif is_wsl():
             print("WSL detected but systemd is not available.")
             print("Run the gateway in foreground mode instead:")
@@ -2929,6 +2989,16 @@ def gateway_command(args):
                     service_available = True
                 except subprocess.CalledProcessError:
                     logger.debug("Ignoring error in gateway_command()", exc_info=True)
+            elif is_windows():
+                from spark_cli.gateway_windows import (
+                    stop_all_supervisors,
+                    task_installed,
+                    windows_stop,
+                )
+                if task_installed():
+                    windows_stop(quiet=True)
+                    service_available = True
+                stop_all_supervisors()
             killed = kill_gateway_processes(all_profiles=True)
             total = killed + (1 if service_available else 0)
             if total:
@@ -2950,6 +3020,11 @@ def gateway_command(args):
                     service_available = True
                 except subprocess.CalledProcessError:
                     logger.debug("Ignoring error in gateway_command()", exc_info=True)
+            elif is_windows():
+                from spark_cli.gateway_windows import task_installed, windows_stop
+                if task_installed():
+                    windows_stop(quiet=True)
+                    service_available = True
 
             if not service_available:
                 # No systemd/launchd — use profile-scoped PID file
@@ -2977,6 +3052,14 @@ def gateway_command(args):
             service_configured = True
             try:
                 launchd_restart()
+                service_available = True
+            except subprocess.CalledProcessError:
+                logger.debug("Ignoring error in gateway_command()", exc_info=True)
+        elif is_windows() and _is_service_installed():
+            service_configured = True
+            try:
+                from spark_cli.gateway_windows import windows_restart
+                windows_restart()
                 service_available = True
             except subprocess.CalledProcessError:
                 logger.debug("Ignoring error in gateway_command()", exc_info=True)
@@ -3024,6 +3107,9 @@ def gateway_command(args):
             systemd_status(deep, system=system)
         elif is_macos() and get_launchd_plist_path().exists():
             launchd_status(deep)
+        elif is_windows() and _is_service_installed():
+            from spark_cli.gateway_windows import windows_status
+            windows_status(deep)
         else:
             # Check for manually running processes
             pids = find_gateway_pids()
@@ -3047,7 +3133,8 @@ def gateway_command(args):
                 else:
                     print("To install as a service:")
                     print("  spark gateway install")
-                    print("  sudo spark gateway install --system")
+                    if not is_windows():
+                        print("  sudo spark gateway install --system")
             else:
                 print("✗ Gateway is not running")
                 runtime_lines = _runtime_health_lines()
@@ -3066,4 +3153,5 @@ def gateway_command(args):
                     print("  nohup spark gateway run > ~/.spark/logs/gateway.log 2>&1 &  # background")
                 else:
                     print("  spark gateway install  # Install as user service")
-                    print("  sudo spark gateway install --system  # Install as boot-time system service")
+                    if not is_windows():
+                        print("  sudo spark gateway install --system  # Install as boot-time system service")
