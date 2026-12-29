@@ -22,7 +22,9 @@ def isolated_auth(monkeypatch):
     connect = socket.socket.connect
 
     def local_only(sock, address):
-        assert sock.family not in (socket.AF_INET, socket.AF_INET6), "No external sockets allowed"
+        # Windows emulates the event loop's socketpair over 127.0.0.1.
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            assert address[0] in ("127.0.0.1", "::1"), "No external sockets allowed"
         return connect(sock, address)
 
     monkeypatch.setattr(socket.socket, "connect", local_only)

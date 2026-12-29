@@ -75,11 +75,12 @@ async def gateway(monkeypatch, tmp_path):
     def no_network(*args, **kwargs):
         raise AssertionError("Gateway fixture forbids external sockets")
 
-    # Includes async networking; AF_UNIX event-loop/socketpair traffic is local.
+    # Includes async networking; event-loop/socketpair traffic is local
+    # (AF_UNIX on POSIX, a 127.0.0.1 pair on Windows).
     real_connect = socket.socket.connect
 
     def connect(sock, address):
-        if sock.family in (socket.AF_INET, socket.AF_INET6):
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and address[0] not in ("127.0.0.1", "::1"):
             no_network()
         return real_connect(sock, address)
 

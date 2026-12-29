@@ -34,7 +34,8 @@ async def main():
     real_connect = socket.socket.connect
 
     def connect(sock, address):
-        if sock.family in (socket.AF_INET, socket.AF_INET6):
+        # Windows emulates the event loop's socketpair over 127.0.0.1.
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and address[0] not in ("127.0.0.1", "::1"):
             no_network()
         return real_connect(sock, address)
 

@@ -12,6 +12,27 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
+if sys.platform == "win32":
+    import ntpath
+    import os
+
+    _REAL_EXPANDUSER = ntpath.expanduser
+    _REAL_HOME = _REAL_EXPANDUSER("~")
+
+    def _expanduser_with_posix_fallback(path):
+        # POSIX resolves ~ from the password database when tests clear the
+        # environment (patch.dict(os.environ, {}, clear=True)); Windows needs
+        # USERPROFILE/HOMEPATH and would raise "Could not determine home".
+        if "USERPROFILE" not in os.environ and "HOMEPATH" not in os.environ:
+            text = os.fspath(path)
+            if isinstance(text, str) and text.startswith("~"):
+                base = os.environ.get("HOME") or _REAL_HOME
+                return _REAL_EXPANDUSER(text.replace("~", base, 1)) if text[1:2] in ("", "\\", "/") else text
+        return _REAL_EXPANDUSER(path)
+
+    ntpath.expanduser = _expanduser_with_posix_fallback
+
+
 @pytest.fixture(autouse=True)
 def _isolate_spark_home(tmp_path, monkeypatch):
     """Redirect app auth/state homes so tests never write to real user data."""
