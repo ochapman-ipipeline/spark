@@ -190,21 +190,31 @@ class TestUtilities:
         monkeypatch.setenv("SSH_CLIENT", "1.2.3.4 1234 22")
         assert _can_open_browser() is False
 
+    @staticmethod
+    def _linux_os(monkeypatch):
+        # Fake only the module's view of `os`; mutating the real os.name breaks
+        # the interpreter (and the xdist worker) on Windows.
+        import tools.mcp_oauth as mcp_oauth_mod
+        from types import SimpleNamespace
+
+        fake = SimpleNamespace(
+            name="posix", environ=os.environ, uname=lambda: SimpleNamespace(sysname="Linux"),
+        )
+        monkeypatch.setattr(mcp_oauth_mod, "os", fake)
+
     def test_can_open_browser_false_without_display(self, monkeypatch):
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         monkeypatch.delenv("SSH_TTY", raising=False)
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-        # Mock os.name and uname for non-macOS, non-Windows
-        monkeypatch.setattr(os, "name", "posix")
-        monkeypatch.setattr(os, "uname", lambda: type("", (), {"sysname": "Linux"})())
+        self._linux_os(monkeypatch)
         assert _can_open_browser() is False
 
     def test_can_open_browser_true_with_display(self, monkeypatch):
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         monkeypatch.delenv("SSH_TTY", raising=False)
         monkeypatch.setenv("DISPLAY", ":0")
-        monkeypatch.setattr(os, "name", "posix")
+        self._linux_os(monkeypatch)
         assert _can_open_browser() is True
 
 
