@@ -26,6 +26,8 @@ from contextvars import ContextVar
 
 logger = logging.getLogger(__name__)
 
+_IS_WINDOWS = os.name == "nt"
+
 
 _SAFE_SUBPROCESS_ENV_KEYS = frozenset({
     "COLORTERM",
@@ -42,6 +44,18 @@ _SAFE_SUBPROCESS_ENV_KEYS = frozenset({
     "USER",
     "VIRTUAL_ENV",
     "VIRTUAL_ENV_PROMPT",
+})
+
+# Windows system variables that PowerShell/.NET, git, npm and most native tools
+# need to start. Python upper-cases os.environ keys on Windows, so compare in
+# upper case. None of these carry credentials.
+_SAFE_WINDOWS_ENV_KEYS = frozenset({
+    "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432", "COMPUTERNAME", "COMSPEC", "HOMEDRIVE", "HOMEPATH",
+    "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT", "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "PROGRAMW6432", "PSMODULEPATH", "PUBLIC", "SYSTEMDRIVE", "SYSTEMROOT",
+    "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR",
 })
 
 _SAFE_SUBPROCESS_ENV_PREFIXES = (
@@ -126,7 +140,9 @@ def is_safe_subprocess_env_var(var_name: str) -> bool:
     credentials, token variables, credential-file paths, and unknown project
     variables are excluded unless explicitly registered via env passthrough.
     """
-    return var_name in _SAFE_SUBPROCESS_ENV_KEYS or var_name.startswith(_SAFE_SUBPROCESS_ENV_PREFIXES)
+    if var_name in _SAFE_SUBPROCESS_ENV_KEYS or var_name.startswith(_SAFE_SUBPROCESS_ENV_PREFIXES):
+        return True
+    return _IS_WINDOWS and var_name.upper() in _SAFE_WINDOWS_ENV_KEYS
 
 
 def build_tool_subprocess_env(

@@ -1,9 +1,11 @@
 """Local execution environment — spawn-per-call with session snapshot."""
 
 import base64
+import html
 import logging
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -166,6 +168,35 @@ def _find_shell() -> str:
     return _find_windows_shell() if _IS_WINDOWS else _find_bash()
 
 
+_CLIXML_HEADER = "#< CLIXML"
+_CLIXML_BLOCK_RE = re.compile(r"<Objs Version=\"[^\"]*\" xmlns=\"[^\"]*\">.*?</Objs>", re.DOTALL)
+_CLIXML_STRING_RE = re.compile(r"<S S=\"(Error|warning|verbose|debug|information)\">(.*?)</S>", re.DOTALL | re.IGNORECASE)
+_CLIXML_ESCAPE_RE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def _strip_powershell_clixml(output: str) -> str:
+    """Turn PowerShell's serialized stderr (CLIXML) back into plain text.
+
+    Windows PowerShell 5.1 serializes its stderr streams when they are
+    redirected, including host progress records emitted before the script
+    runs. Progress is dropped; error/warning strings are kept as text.
+    """
+    if _CLIXML_HEADER not in output and "<Objs " not in output:
+        return output
+
+    def _decode(block: re.Match) -> str:
+        lines = []
+        for _kind, text in _CLIXML_STRING_RE.findall(block.group(0)):
+            text = _CLIXML_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+            text = html.unescape(text).replace("\r\n", "\n")
+            lines.append(text)
+        return "".join(lines)
+
+    cleaned = _CLIXML_BLOCK_RE.sub(_decode, output)
+    cleaned = cleaned.replace(_CLIXML_HEADER + "\r\n", "").replace(_CLIXML_HEADER + "\n", "").replace(_CLIXML_HEADER, "")
+    return cleaned
+
+
 # Standard PATH entries for environments with minimal PATH.
 _SANE_PATH = (
     "/opt/homebrew/bin:/opt/homebrew/sbin:"
@@ -243,7 +274,8 @@ class LocalEnvironment(BaseEnvironment):
             encoded = base64.b64encode(cmd_string.encode("utf-16le")).decode("ascii")
             args = [
                 shell, "-NoLogo", "-NoProfile", "-NonInteractive",
-                "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded,
+                "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text",
+                "-EncodedCommand", encoded,
             ]
         else:
             bash = _find_bash()
@@ -298,8 +330,12 @@ class LocalEnvironment(BaseEnvironment):
 
     def _update_cwd(self, result: dict):
         """Read CWD from temp file (local-only, no round-trip needed)."""
+        if _IS_WINDOWS and isinstance(result.get("output"), str):
+            result["output"] = _strip_powershell_clixml(result["output"])
         try:
-            cwd_path = open(self._cwd_file).read().strip()
+            # utf-8-sig: Windows PowerShell 5.1 writes a BOM with -Encoding UTF8.
+            with open(self._cwd_file, encoding="utf-8-sig") as fh:
+                cwd_path = fh.read().strip()
             if cwd_path:
                 self.cwd = cwd_path
         except (OSError, FileNotFoundError):

@@ -407,16 +407,19 @@ class BaseEnvironment(ABC):
         """Return a PowerShell script that captures env and CWD once."""
         snap = self._ps_quote(self._snapshot_path)
         cwd_file = self._ps_quote(self._cwd_file)
+        quoted_cwd = self._ps_quote(self.cwd)
         marker = self._cwd_marker
         return f"""
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 $OutputEncoding = $utf8
+$ProgressPreference = 'SilentlyContinue'
+Set-Location -LiteralPath {quoted_cwd} -ErrorAction SilentlyContinue
 Get-ChildItem Env: | ForEach-Object {{ [ordered]@{{ Name=$_.Name; Value=$_.Value }} }} | ConvertTo-Json -Compress | Set-Content -LiteralPath {snap} -Encoding UTF8
 $cwd = (Get-Location).Path
 Set-Content -LiteralPath {cwd_file} -Value $cwd -Encoding UTF8
-Write-Output "{marker}$cwd{marker}"
+Write-Output "{marker}${{cwd}}{marker}"
 exit 0
 """.strip()
 
@@ -439,24 +442,47 @@ if ($snapshot) {{
   foreach ($entry in @($snapshot)) {{ if ($entry.Name) {{ Set-Item -Path ("Env:" + $entry.Name) -Value ([string]$entry.Value) }} }}
 }}
 """
+        persist_snapshot = "$true" if self._snapshot_ready else "$false"
+        # The error stream is merged into stdout in order and rendered as plain
+        # text, because redirected PowerShell otherwise emits CLIXML blobs.
+        # Native stderr (e.g. git progress) is passed through without counting
+        # as a failure; cmdlet errors make the exit code 1 unless a native
+        # command reported a non-zero code of its own.
         return f"""
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 $OutputEncoding = $utf8
+$ProgressPreference = 'SilentlyContinue'
+if ($PSStyle) {{ $PSStyle.OutputRendering = 'PlainText' }}
+function global:__spark_format_error($record) {{
+  if ($PSVersionTable.PSVersion.Major -ge 7) {{ return ($record | Out-String -Width 4096).TrimEnd() }}
+  $name = $record.InvocationInfo.MyCommand.Name
+  if ($name) {{ return "${{name}}: $($record.Exception.Message)" }}
+  return $record.Exception.Message
+}}
 {restore}
 try {{ Set-Location -LiteralPath {quoted_cwd} -ErrorAction Stop }} catch {{ exit 126 }}
-$spark_ec = 0
+$global:spark_err = $false
+$global:LASTEXITCODE = $null
 try {{
-  & ([scriptblock]::Create({quoted_command}))
-  if ($LASTEXITCODE -is [int]) {{ $spark_ec = $LASTEXITCODE }} elseif (-not $?) {{ $spark_ec = 1 }}
-}} catch {{ Write-Error $_; $spark_ec = 1 }}
-if (${"$true" if self._snapshot_ready else "$false"}) {{
+  & ([scriptblock]::Create({quoted_command})) 2>&1 3>&1 | ForEach-Object {{
+    if ($_ -is [System.Management.Automation.ErrorRecord]) {{
+      if ($_.FullyQualifiedErrorId -like 'NativeCommandError*') {{ $_.ToString() }}
+      else {{ $global:spark_err = $true; __spark_format_error $_ }}
+    }} elseif ($_ -is [System.Management.Automation.WarningRecord]) {{ "WARNING: $($_.Message)" }}
+    else {{ $_ }}
+  }} | Out-String -Stream -Width 4096
+}} catch {{ $global:spark_err = $true; __spark_format_error $_ }}
+$spark_ec = 0
+if (($LASTEXITCODE -is [int]) -and ($LASTEXITCODE -ne 0)) {{ $spark_ec = $LASTEXITCODE }}
+elseif ($global:spark_err) {{ $spark_ec = 1 }}
+if ({persist_snapshot}) {{
   Get-ChildItem Env: | ForEach-Object {{ [ordered]@{{ Name=$_.Name; Value=$_.Value }} }} | ConvertTo-Json -Compress | Set-Content -LiteralPath {snap} -Encoding UTF8
 }}
 $cwd = (Get-Location).Path
 Set-Content -LiteralPath {cwd_file} -Value $cwd -Encoding UTF8
-Write-Output "{marker}$cwd{marker}"
+Write-Output "{marker}${{cwd}}{marker}"
 exit $spark_ec
 """.strip()
 

@@ -202,8 +202,11 @@ def _build_safe_env(user_env: dict | None) -> dict:
     credentials to MCP server subprocesses.
     """
     env = {}
+    from tools import env_passthrough
     for key, value in os.environ.items():
         if key in _SAFE_ENV_KEYS or key.startswith("XDG_"):
+            env[key] = value
+        elif env_passthrough._IS_WINDOWS and key.upper() in env_passthrough._SAFE_WINDOWS_ENV_KEYS:
             env[key] = value
     if user_env:
         env.update(user_env)
